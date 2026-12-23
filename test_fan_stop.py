@@ -126,11 +126,20 @@ class FanStopTests(unittest.TestCase):
         self.assertIsNone(result['approved'])
         self.restored()
 
-    def test_cannot_use_approval_for_other_policy(self):
+    def test_trial_does_not_authorize_fixed_curves(self):
         self.trial()
         with self.assertRaises(ValueError):
-            self.x.start(command('apply','quiet'))
+            self.x.start(dict(command('apply','fixed'),cpu=c.CPU))
         self.restored()
+
+    def test_explain_52_degree_spike_at_idle(self):
+        self.x.restore()
+        self.x.request(command('apply'),True)
+        self.assertIn('above 50 °C',self.advance(temp=52)['quiet_reason'])
+        self.assertIn('30 s left',self.advance(temp=38)['quiet_reason'])
+        self.assertIn('1 s left',self.advance(29,temp=38)['quiet_reason'])
+        self.assertEqual(self.advance(temp=38)['quiet_floor'],31)
+        self.assertEqual(self.advance(30,temp=38)['quiet_floor'],0)
 
     def test_needs_cool_trial(self):
         self.x.restore()
@@ -179,3 +188,52 @@ class FanStopTests(unittest.TestCase):
         with patch.object(c.select,'select',return_value=([],[],[])),patch.object(c.os,'set_blocking'):
             c.serve(self.x,True)
         self.restored()
+
+
+class DirectQuietTests(unittest.TestCase):
+    def setUp(self):
+        self.io=Dummy()
+        self.now=0
+        self.x=c.Controller(self.io,lambda:self.now)
+
+    def test_direct_quiet_variants_without_approval(self):
+        for name,initial in [('quiet-stop',0),('quiet',40)]:
+            state=self.x.request(command('apply',name),True)
+            self.assertIsNone(state['approved'])
+            self.assertEqual(state['active'],'apply')
+            self.assertEqual(state['quiet_floor'],initial)
+            self.assertEqual(state['remaining'],0)
+            self.assertTrue(self.x.request({'op':'restore'},True)['restored_application'])
+            self.assertFalse(self.x.request({'op':'restore'},True)['restored_application'])
+
+    def test_direct_start_failure_restores(self):
+        self.io.mem[0x68]=46
+        state=self.x.request(command('apply'),True)
+        self.assertEqual(state['quiet_floor'],31)
+        for self.now in range(1,6):
+            state=self.x.tick()
+        self.assertEqual(state['mode'],c.AUTO)
+        self.assertTrue(state['original'])
+        self.assertIn('did not start',state['notice'])
+        self.assertIsNone(self.io.saved())
+
+    def test_exact_profiles_only(self):
+        for policy in ('quiet-stop','quiet'):
+            for change in (dict(cpu=c.CPU),dict(cpu=(31,41)+c.CPU[2:]),
+                           dict(gpu=(53,)+c.GPU[1:]),dict(policy='fixed',cpu=c.CPU)):
+                with self.assertRaises(ValueError):
+                    self.x.request(dict(command('apply',policy),**change),True)
+        self.assertFalse(self.io.log)
+
+    def test_prerequisites_still_apply(self):
+        with self.assertRaises(ValueError):
+            self.x.request(command('apply'),False)
+        for reg,value in ((0x68,70),(0x80,65),(0x68,0),(c.BOOST,128),
+                          (c.MODE,c.ADV),(0x72,40),(0x8a,53),(0xa0,0)):
+            original=self.io.mem[reg]
+            self.io.mem[reg]=value
+            with self.assertRaises(ValueError):
+                self.x.request(command('apply'),True)
+            self.io.mem[reg]=original
+        self.assertFalse(self.io.log)
+        self.assertIsNone(self.io.saved())

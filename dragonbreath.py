@@ -83,7 +83,8 @@ class DragonBreath(Adw.Application):
         self.focus_step=0
         self.selected=0
         self.adaptive=True
-        self.allow_stop=False
+        self.allow_stop=True
+        self.switching_quiet=False
         self.values=[list(core.QUIET_CPU),list(core.GPU)]
         self.last=0
 
@@ -215,7 +216,7 @@ class DragonBreath(Adw.Application):
             self.scales.append((scale,cap,pct))
             self.knobs.append(add(col,cap,scale,pct))
         self.knobs.set_visible(False)
-        self.stop_toggle=Gtk.CheckButton(label='Allow fan stop')
+        self.stop_toggle=Gtk.CheckButton(label='Allow fan stop',active=self.allow_stop)
         self.stop_toggle.connect('toggled',self.stop_changed)
         self.stop_toggle.set_tooltip_text('Quiet only · Start at 46 °C and allow a stop after sustained cooling.')
         details=add(box(),self.description,self.stop_toggle,self.precise)
@@ -476,6 +477,7 @@ class DragonBreath(Adw.Application):
         self.end_control('sleep')
 
     def end_control(self,finish):
+        self.switching_quiet=False
         self.leaving=finish
         self.win.set_sensitive(False)
         self.message.set_text('Ending manual control and checking the controller…')
@@ -617,7 +619,28 @@ class DragonBreath(Adw.Application):
             self.selected=i
             self.sync()
 
+    def can_switch_to_quiet(self):
+        s=self.sample or {}
+        return bool(self.proc and self.control and self.policy()=='fixed' and
+                    s.get('active')=='apply' and not (self.waiting or self.leaving or
+                    self.closing or self.force_exit or s.get('warning') or s.get('pending'))
+                    and s.get('mode')==core.ADV and not s.get('boost')
+                    and 10<=s['cpu']<70 and 10<=s['gpu']<65)
+
+    def switch_to_quiet(self):
+        if self.can_switch_to_quiet():
+            self.switching_quiet=True
+            self.command('restore')
+
     def preset(self,name):
+        if not self.editable():
+            if name=='Quiet' and self.can_switch_to_quiet():
+                target='Quiet with fan stop' if self.allow_stop else 'continuous Quiet'
+                self.confirm('Switch to '+target+'?',
+                    'DragonBreath will restore Automatic, verify the original settings and '
+                    'apply Quiet without a trial. Stay nearby and check fan rotation.',
+                    'Switch to Quiet',self.switch_to_quiet)
+            return
         self.saved_profile=None
         self.drag=None
         self.adaptive=name=='Quiet'
@@ -630,7 +653,9 @@ class DragonBreath(Adw.Application):
         preset=next((k for k,v in PROFILES.items() if v==self.values),'Custom')
         if self.values==[list(core.CPU),list(core.GPU)]:
             preset='Stored'
+        switch_ready=self.can_switch_to_quiet()
         for b in self.presets:
+            b.set_sensitive(self.editable() or (switch_ready and b.get_label()=='Quiet'))
             if b.get_label()==preset:
                 b.add_css_class('suggested-action')
             else:
@@ -659,10 +684,11 @@ class DragonBreath(Adw.Application):
         self.trial.set_sensitive(trial_ready)
         self.boost.set_sensitive(ready)
         approved=s.get('approved')==self.values and s.get('approved_policy')==self.policy()
-        self.apply.set_sensitive(bool(ready and approved))
+        direct=self.policy() in ('quiet','quiet-stop')
+        self.apply.set_sensitive(bool(ready and (direct or approved)))
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
         self.restore.set_label({'test':'Cancel trial','boost':'Stop boost','calibrate':'Stop and restore'}.get(active,'Restore original'))
-        self.choose.set_sensitive(not active and not self.waiting)
+        self.choose.set_sensitive(self.editable() or switch_ready)
         self.library.set_sensitive(not active and not self.waiting)
         self.hidebtn.set_sensitive((not self.control and self.sample is not None) or self.can_hide_applied())
         self.hidebtn.set_tooltip_text('Keep the applied profile and recording active in the tray'
@@ -676,13 +702,15 @@ class DragonBreath(Adw.Application):
             self.hint.set_text('Stay at idle. Stop and restore if the fan sounds abnormal.')
             return
         if active=='test':
-            hint='Let the trial finish and return to Automatic to unlock Apply.'
+            hint=('Optional Quiet trial. Cancel to restore Automatic.' if direct else
+                  'Let the trial finish and return to Automatic to unlock Apply.')
         elif active=='apply' and self.tray_ready:
             hint='× keeps this profile in the tray. Restore before sleep or shutdown.'
         elif active:
             hint='Restore original settings before sleep or shutdown.'
-        elif ready and not approved and not trial_ready:
-            hint='Start the trial below 46 °C CPU and 45 °C GPU.'
+        elif ready and direct:
+            hint=('Apply Quiet directly. The trial is optional.' if trial_ready else
+                  'Apply Quiet directly. Optional trial needs CPU below 46 °C and GPU below 45 °C.')
         elif ready and not approved:
             trial=self.trial_label()
             hint=f'To unlock Apply, finish {trial} with these exact settings.'
@@ -796,6 +824,7 @@ class DragonBreath(Adw.Application):
         self.confirm(msg,detail,'Start',lambda:self.command(op))
 
     def launch(self,control):
+        self.switching_quiet=False
         old=self.proc
         self.proc=None
         self.sample=None
@@ -837,6 +866,7 @@ class DragonBreath(Adw.Application):
             self.disconnect(msg or 'Session ended. Reconnect to check the controller.')
 
     def disconnect(self,msg):
+        self.switching_quiet=False
         if self.proc:
             self.proc.stdin.close()
         self.guard.release()
@@ -884,8 +914,7 @@ class DragonBreath(Adw.Application):
     def receive(self,p,s):
         if self.proc is not p or self.closing:
             return
-        if self.requests:
-            self.requests.popleft()
+        reply=self.requests.popleft() if self.requests else None
         finish=None
         if self.leaving:
             # Queued telemetry or a previous command must never count as a restore.
@@ -944,7 +973,7 @@ class DragonBreath(Adw.Application):
             elif not self.control:
                 info='Read-only monitoring. Enable controls to run a trial.'
             else:
-                info='Select a profile and run its trial before applying.'
+                info='Apply Quiet directly or test a fixed profile before applying.'
         if s['active'] and not self.demo and self.guard.fd is None:
             info+=' Sleep safeguard unavailable. Restore manually before sleep.'
         self.message.set_text(s.get('warning') or info)
@@ -953,6 +982,20 @@ class DragonBreath(Adw.Application):
             self.quit_app()
         elif finish=='hide':
             self.minimize()
+        elif self.switching_quiet:
+            # Only an acknowledged restore of our active run can start Quiet.
+            # An unrelated read, failure or sleep transition must never apply it.
+            if reply=='restore':
+                self.switching_quiet=False
+                if (s.get('restored_application') and self.control and self.editable()
+                        and s['original'] and not s['pending'] and s['mode']==core.AUTO
+                        and not s['boost'] and 10<=s['cpu']<70 and 10<=s['gpu']<65):
+                    self.preset('Quiet')
+                    self.command('apply')
+                elif s.get('restored_application'):
+                    self.message.set_text('Quiet was not applied. Check temperatures and Automatic mode.')
+            elif s['active']!='apply' or s.get('warning'):
+                self.switching_quiet=False
 
     def poll(self):
         if self.proc and self.sample and not self.waiting:

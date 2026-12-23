@@ -2,14 +2,22 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.4 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.5 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.4
+## New in v0.4.5
+
+**Quiet** now opens with **Allow fan stop** checked. After **Connect → Enable controls**, choose **Apply profile** and confirm. Both Quiet variants can run without a timed trial. Uncheck **Allow fan stop** for continuous airflow until you quit the app. Launching DragonBreath alone leaves fan control unchanged.
+
+From an applied fixed profile, click **Quiet** and confirm to switch. DragonBreath verifies restoration of Automatic before applying Quiet. The original start limits and live rotation checks still apply. Steady, Performance and custom curves still need a matching trial.
+
+A brief temperature rise can hold the fan at a higher speed. Quiet with fan stop now shows the threshold and a countdown during that hold.
+
+## Tray and run history
 
 - The CPU and GPU cards show the lowest and highest temperatures and RPM sampled during the current run. **☰ → Run history** lists up to 50 completed runs on this computer. Each trial and each applied session gets a separate entry.
 - **×** and **To tray** keep an applied profile running when a tray host is available. The tray menu shows the active mode and live readings. Stay nearby and use **Restore original** or **Quit DragonBreath** to end control.
@@ -26,16 +34,16 @@ Live calibration makes experimental controller writes below the usual idle reque
 
 | Profile | CPU behavior at idle | GPU curve | Trial |
 |---|---|---|---|
-| Quiet | Starts at 40%, then holds 31% continuously at low temperatures | Original | 90 s |
-| Quiet + Allow fan stop | Allows zero RPM, requests 31% at 46 °C and speeds up above 50 °C | Original | 2 min |
+| Quiet · Fan stop (default) | Allows zero RPM, requests 31% at 46 °C and speeds up above 50 °C | Original | Optional 2 min |
+| Quiet · Continuous | Starts at 40%, then holds 31% continuously at low temperatures | Original | Optional 90 s |
 | Steady | Requests at least 40% continuously | Original | 30 s |
 | Performance | Requests at least 42% | Starts at 53% | 30 s |
 
-Choose **Quiet → Allow fan stop → Test 2 min** to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental and off by default. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
+On a laptop where fan stop has yet to be verified, try the optional **Test 2 min** at idle to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
 
-By default Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. Quiet holds each higher step for 30 seconds after the temperature drops back to its breakpoint or lower. RPM depends on the laptop.
+Continuous Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. Quiet holds each higher step for 30 seconds after the temperature drops back to its breakpoint or lower. RPM depends on the laptop.
 
-Choose **Quiet → Test 90 s** and stay at idle. The app checks whether the CPU fan maintains a stable lower speed before enabling **Apply profile**. The trial restores Automatic first, so a change of speed at the end is expected. Read [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing.
+For continuous Quiet, clear **Allow fan stop**. The optional **Test 90 s** checks for stable idle rotation. The trial restores Automatic first, so a change of speed at the end is expected. Read [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing.
 
 At 80 °C CPU or 75 °C GPU, an active profile or Cooler Boost now shows a warning and keeps its existing time limit. Reduce load if warned. Calibration retains its separate 50 °C limit.
 
@@ -62,7 +70,7 @@ These previews use the v0.3 chart renderer. Points represent discrete steps. The
 | Check cooling without opening the window | Connect, then open the tray icon menu |
 | Exit completely | Ctrl+Q or Quit DragonBreath |
 
-Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. Editing or loading a saved pair selects fixed curves and changes only the preview. Reselect Quiet for adaptive timing. The app requires a successful trial of the same pair and timing policy before **Apply profile** becomes available.
+Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. Editing or loading a saved pair selects fixed curves and changes only the preview. Reselect Quiet for adaptive timing. For fixed profiles the app requires a successful trial of the same pair and timing policy before **Apply profile** becomes available.
 
 ## Install on Ubuntu
 
@@ -75,7 +83,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.4_all.deb
+sudo apt install ./gl63-fans_0.4.5_all.deb
 dragonbreath --demo
 ```
 
@@ -106,7 +114,7 @@ The earlier dashboard on a GL63 8RC, before the v0.3 editor and icon update.
 
 ## Manual control and recovery
 
-**Enable controls** authorizes a separate session. Keep the laptop awake and attended. Run the selected trial while idle and verify that Automatic returns. Confirm the readings before applying the curve for a longer session. The firmware may ignore or round speed requests. Power loss, a crash or a failed controller write can interrupt restoration.
+**Enable controls** authorizes a separate session. Keep the laptop awake and attended. For a new setup, run the selected trial while idle and verify that Automatic returns. Confirm the readings before applying the curve for a longer session. The firmware may ignore or round speed requests. Power loss, a crash or a failed controller write can interrupt restoration.
 
 If **Restore original** fails, quit and run `sudo gl63-fans-restore`. The recovery command only reverses recorded changes made by this app. See [recovery instructions](docs/guide.md#recovery).
 

@@ -90,7 +90,7 @@ class QuietController(unittest.TestCase):
         self.x.start(dict(quiet(),policy='fixed',cpu=c.CPU))
         self.sample(120,rpm=0)
         with self.assertRaises(ValueError):
-            self.x.start(quiet('apply'))
+            self.x.start(dict(quiet('apply'),policy='fixed',cpu=(40,)+c.CPU[1:]))
         self.original()
 
     def test_startup_needs_sustained_rotation(self):

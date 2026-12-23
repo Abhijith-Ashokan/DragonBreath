@@ -167,7 +167,7 @@ REST_INTERVAL = 3
 
 
 class FanStopPolicy(QuietPolicy):
-    """Optional Quiet mode. Release to firmware at idle and test direct starts."""
+    """Default Quiet mode. Release to firmware at idle and test direct starts."""
     def __init__(self, trial):
         super().__init__()
         self.trial = trial
@@ -248,7 +248,10 @@ class FanStopPolicy(QuietPolicy):
         # Keep every warmer EC step intact, including while confirming rotation.
         self.floor = self.thermal_floor(temp, now, QUIET_IDLE)
         if self.floor > QUIET_IDLE:
-            self.reason = 'Cooling · higher step'
+            end = self.deadlines.get(self.floor)
+            threshold = CPU_T[CPU[1:].index(self.floor)]
+            self.reason = (f'Cooling above {threshold} °C' if end is None else
+                           f'Hold after exceeding {threshold} °C · {math.ceil(end-now)} s left')
         elif not self.confirmed:
             self.reason = 'Checking direct start'
         elif now - self.run_since < RUN_MINIMUM:
@@ -525,9 +528,11 @@ class Controller:
                 seq=(QUIET_CPU,GPU)
             else:
                 seq=curves(cmd['cpu'],cmd['gpu'])
-            if action=='apply':
+            # Only the two exact built-in Quiet policies validated above can
+            # start directly. The fixed editor still requires a matching trial.
+            if action=='apply' and policy=='fixed':
                 check(seq==self.approved and policy==self.approved_policy,'Test this exact profile first.')
-            else:
+            elif action=='test':
                 self.approved=self.approved_policy=None
         quiet=QuietPolicy() if policy=='quiet' else None
         effective=seq
@@ -733,7 +738,11 @@ class Controller:
         if op!='read':
             check(control,'Read-only session.')
             if op=='restore':
+                was_applied=self.active=='apply' and self.changed
                 self.restore()
+                result=self.tick()
+                result['restored_application']=was_applied
+                return result
             elif op in ('test','boost','apply','calibrate'):
                 self.start(cmd)
             else:

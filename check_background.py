@@ -39,6 +39,13 @@ def main():
         process = app.proc
         try:
             wait(lambda: app.sample)
+            assert not app.sample['approved']
+            app.command('apply')
+            wait(lambda: app.sample['active'] == 'apply')
+            assert app.runs.current.profile == 'Quiet · Fan stop'
+            assert app.sample['quiet_floor'] == 0
+            app.command('restore')
+            wait(lambda: app.sample['original'])
             app.preset('Steady')
             app.command('test')
             wait(lambda: app.sample['active'] == 'test')
@@ -51,6 +58,14 @@ def main():
             wait(lambda: app.runs.current and app.runs.current.samples >= 4, 6)
             assert app.control and app.sample['active'] == 'apply'
             app.tray.update.assert_called_with(app.sample, 'Applied · Steady')
+            app.win.get_visible.return_value = True
+            with patch.object(app, 'confirm') as confirm:
+                app.preset('Quiet')
+                confirm.call_args.args[-1]()
+            wait(lambda: app.sample.get('quiet_floor') == 0)
+            assert app.runs.current.profile == 'Quiet · Fan stop'
+            assert app.sample['active'] == 'apply'
+            app.tray.update.assert_called_with(app.sample, 'Applied · Quiet · Fan stop')
             app.prepare_sleep()
             wait(lambda: not app.control)
             assert app.sample['original'] and app.sample['mode'] == gui.core.AUTO
@@ -58,11 +73,11 @@ def main():
             app.tray.update.assert_called_with(app.sample, 'Automatic')
             assert app.runs.current is None
             runs = gui.RunHistory(state).completed
-            assert [r.kind for r in runs] == ['apply', 'test']
-            assert runs[0].samples >= 4 and runs[0].ranges['cr'][0] > 0
+            assert [r.kind for r in runs] == ['apply', 'apply', 'test', 'apply']
+            assert runs[1].samples >= 4 and runs[1].ranges['cr'][0] > 0
             app.quit_app()
             assert app.closing and process.wait(3) == 0
-            print('Steady trial, hidden recording, power handoff and history passed')
+            print('Direct Quiet, Steady trial, hidden recording, switch to Quiet, power handoff and history passed')
         finally:
             process.stdin.close()
             process.wait(3)

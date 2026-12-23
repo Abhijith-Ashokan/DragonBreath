@@ -136,27 +136,31 @@ class CloseTests(unittest.TestCase):
         self.assertTrue(a.closing)
         self.assertEqual(p.wait(2),0)
 
-    def test_fan_stop_is_opt_in_and_needs_its_own_trial(self):
+    def test_fan_stop_is_default_and_trial_is_optional(self):
         a=self.a
         a.win=None
-        with patch.object(gui,'Tray'):
+        with patch.object(gui,'Tray'), patch.object(gui.Gtk,'CheckButton') as checkbox:
             a.do_activate()
+        checkbox.assert_any_call(label='Allow fan stop',active=True)
+        self.assertIsNone(a.proc)
+        self.assertFalse(a.control)
+        self.assertEqual(a.profile_name(),'Quiet · Fan stop')
         a.trial,a.apply,a.stop_toggle=MagicMock(),MagicMock(),MagicMock()
         a.control=True
         a.sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,boost=False,
-                      cpu=40,gpu=37,approved=a.values,approved_policy='quiet')
-        self.assertEqual(a.policy(),'quiet')
-        a.stop_toggle.get_active.return_value=True
-        a.stop_changed(a.stop_toggle)
+                      cpu=40,gpu=37,approved=None,approved_policy=None)
+        a.refresh()
         self.assertEqual(a.policy(),'quiet-stop')
         a.trial.set_label.assert_called_with('Test 2 min')
-        a.apply.set_sensitive.assert_called_with(False)
+        a.apply.set_sensitive.assert_called_with(True)
         a.sample['cpu']=46
         a.refresh()
         a.trial.set_sensitive.assert_called_with(False)
-        a.sample.update(cpu=40,approved_policy='quiet-stop')
-        a.refresh()
         a.apply.set_sensitive.assert_called_with(True)
+        a.sample.update(cpu=70)
+        a.refresh()
+        a.apply.set_sensitive.assert_called_with(False)
+        a.sample.update(cpu=40)
         a.sample.update(active='test',quiet_floor=0)
         a.refresh()
         a.stop_toggle.set_sensitive.assert_called_with(False)
@@ -167,12 +171,37 @@ class CloseTests(unittest.TestCase):
         self.assertEqual(a.policy(),'fixed')
         a.stop_toggle.set_visible.assert_called_with(False)
 
+    def test_continuous_choice_lasts_until_new_launch(self):
+        a=self.a
+        a.win=None
+        with patch.object(gui,'Tray'):
+            a.do_activate()
+        a.control=True
+        a.sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,boost=False,
+                      cpu=40,gpu=37,approved=a.values,approved_policy='quiet-stop')
+        a.apply,a.stop_toggle=MagicMock(),MagicMock()
+        a.stop_toggle.get_active.return_value=False
+        a.stop_changed(a.stop_toggle)
+        a.apply.set_sensitive.assert_called_with(True)
+        a.preset('Performance')
+        a.apply.set_sensitive.assert_called_with(False)
+        self.assertEqual(a.trial_label(),'Test 30 s')
+        a.preset('Quiet')
+        self.assertEqual(a.profile_name(),'Quiet · Continuous')
+        self.assertEqual(a.trial_label(),'Test 90 s')
+        fresh=gui.DragonBreath(False)
+        self.assertEqual(fresh.policy(),'quiet-stop')
+        self.assertEqual(fresh.trial_label(),'Test 2 min')
+
     def test_quiet_editor_and_trial_identity(self):
         a=self.a
         a.win=None
         with patch.object(gui,'Tray'):
             a.do_activate()
         a.trial,a.apply=MagicMock(),MagicMock()
+        a.stop_toggle=MagicMock()
+        a.stop_toggle.get_active.return_value=False
+        a.stop_changed(a.stop_toggle)
         a.scales=[(MagicMock(),MagicMock(),MagicMock()) for _ in range(7)]
         a.sync()
         self.assertEqual(a.policy(),'quiet')
@@ -181,7 +210,7 @@ class CloseTests(unittest.TestCase):
         a.sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,boost=False,
                       cpu=40,gpu=37,approved=a.values,approved_policy='fixed')
         a.refresh()
-        a.apply.set_sensitive.assert_called_with(False)
+        a.apply.set_sensitive.assert_called_with(True)
         a.sample['approved_policy']='quiet'
         a.refresh()
         a.apply.set_sensitive.assert_called_with(True)
@@ -229,7 +258,7 @@ class CloseTests(unittest.TestCase):
         a.sample['cpu']=40
         a.refresh()
         a.calibrate.set_sensitive.assert_called_with(True)
-        self.assertIn('Test 90 s',a.hint.set_text.call_args.args[0])
+        self.assertIn('optional',a.hint.set_text.call_args.args[0])
         a.preset('Steady')
         self.assertIn('Test 30 s',a.hint.set_text.call_args.args[0])
         cal=dict(rows=[],speed=40,phase='Settling',remaining=20)
@@ -307,7 +336,6 @@ class CloseTests(unittest.TestCase):
         a.control=True
         a.proc=MagicMock()
         a.guard=MagicMock()
-        a.allow_stop=True
         sample=dict(active='apply',pending=False,original=False,mode=gui.core.ADV,
                     boost=False,cpu=40,gpu=35,cr=1850,gr=0,remaining=0,notice='',
                     quiet_floor=31,quiet_reason='Running')
@@ -427,3 +455,51 @@ class CloseTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(fd)
             self.assertEqual(bus.signal_unsubscribe.call_count,2)
+
+    def fixed_applied(self):
+        a,s=self.applied()
+        a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True))
+        a.preset('Steady')
+        del s['quiet_floor'],s['quiet_reason']
+        a.receive(a.proc,s)
+        a.confirm=MagicMock()
+        return a,s
+
+    def test_switch_to_quiet_waits_for_explicit_restore(self):
+        import json
+        a,s=self.fixed_applied()
+        a.preset('Quiet')
+        a.proc.stdin.write.assert_not_called()
+        a.confirm.call_args.args[-1]()
+        a.proc.stdin.write.assert_called_once_with(b'{"op": "restore"}\n')
+        a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True,
+                              restored_application=True))
+        cmd=json.loads(a.proc.stdin.write.call_args.args[0])
+        self.assertEqual(cmd['policy'],'quiet-stop')
+        self.assertEqual(cmd['op'],'apply')
+        self.assertEqual(a.proc.stdin.write.call_count,2)
+
+    def test_failed_or_hot_handoff_never_auto_applies(self):
+        a,s=self.fixed_applied()
+        for change in (dict(cpu=70),dict(gpu=65),dict(restored_application=False),
+                       dict(pending=True),dict(original=False),dict(boost=True)):
+            a.receive(a.proc,s)
+            a.proc.stdin.write.reset_mock()
+            a.switch_to_quiet()
+            result=dict(s,active='',mode=gui.core.AUTO,original=True,restored_application=True)
+            result.update(change)
+            a.receive(a.proc,result)
+            self.assertFalse(a.switching_quiet)
+            a.proc.stdin.write.assert_called_once_with(b'{"op": "restore"}\n')
+
+    def test_switch_ignores_stale_confirmation_and_trials(self):
+        a,s=self.fixed_applied()
+        a.preset('Quiet')
+        a.receive(a.proc,dict(s,cpu=70))
+        a.confirm.call_args.args[-1]()
+        a.confirm.reset_mock()
+        for kind in ('test','calibrate','boost'):
+            a.sample=dict(s,active=kind)
+            a.preset('Quiet')
+        a.confirm.assert_not_called()
+        a.proc.stdin.write.assert_not_called()

@@ -24,6 +24,8 @@ def wait(f,t=4):
         assert time.monotonic()<deadline,repr(a.sample)
 wait(lambda:a.sample)
 assert a.temps[0] and a.temps[1]
+assert a.policy()=='quiet-stop' and a.trial_label()=='Test 2 min'
+assert not a.sample['active'] and a.sample['original']
 a.history_mode()
 if '--calibrate' in sys.argv:
     a.command('calibrate')
@@ -38,8 +40,6 @@ if '--calibrate' in sys.argv:
     print('Calibration workflow passed',result)
     sys.exit(0)
 if '--fan-stop' in sys.argv:
-    a.allow_stop=True
-    a.refresh()
     assert a.policy()=='quiet-stop'
     a.command('test')
     wait(lambda:a.sample.get('quiet_floor')==0)
@@ -63,6 +63,8 @@ if '--fan-stop' in sys.argv:
     print('Quiet fan stop workflow passed')
     sys.exit(0)
 if '--quiet' in sys.argv:
+    a.stop_toggle.get_active.return_value=False
+    a.stop_changed(a.stop_toggle)
     assert a.policy()=='quiet'
     a.command('test')
     wait(lambda:a.sample.get('quiet_floor')==40)

@@ -23,17 +23,24 @@ The helper requests **40 → 37 → 34 → 31 → 28 → 25%** in order. Each st
 
 Both chip temperatures must remain valid and below 50 °C. The helper allows up to six seconds for initial rotation. Once spinning, a CPU reading outside 1,200–6,000 RPM or a drop greater than 30% from the previous median ends calibration. A baseline below 1,800 RPM, a measured range wider than 10% of the median, or a median increase greater than 10% also stops progression. The time limit is 135 seconds and a gap over three seconds between samples aborts the test when polling resumes. The helper also attempts to restore Automatic on lost communication or changed settings. These are conservative application checks, not manufacturer specifications.
 
-**Apply profile** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request for fixed CPU curves. Calibration clears previous trial approval. Select your profile and let **Test 90 s** (continuous Quiet), **Test 2 min** (Quiet with fan stop) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
+Calibration clears previous trial approval. Fixed profiles need a new **Test 30 s** before applying. Calibration cannot change the built-in Quiet settings or the original curves.
 
 ## Adaptive Quiet
 
-Use **Quiet** for continuous CPU airflow at idle. Steady retains the higher 40% idle request. Both use the original GPU curve. For silence between cooling cycles, see [Allow fan stop](#allow-fan-stop).
+**Quiet** starts with [Allow fan stop](#allow-fan-stop) checked. This selection alone does not change the fan settings. Switching presets or hiding the window keeps your choice until you quit DragonBreath. Both variants keep the original GPU curve. The timed Quiet trials are optional. Run the appropriate trial at idle if you have yet to check this laptop’s fan response. If the fan fails to start or stalls, restore Automatic and investigate before trying again.
 
-1. Try `dragonbreath --demo` first. Choose **Quiet → Test 90 s**. The simulation includes a brief rise above 57 °C followed by a cool interval.
-2. Follow the first live session precautions. Choose **Quiet → Test 90 s** at idle. Watch actual RPM separately from the graph of requested percentages. Stop with **Cancel trial** if cooling seems inadequate, the fan clicks, or it repeatedly starts and stops.
+- From Automatic, choose **Connect → Enable controls → Quiet → Apply profile** and confirm. For continuous airflow, uncheck **Allow fan stop** before applying.
+- From an applied fixed profile such as Steady or Performance, click **Quiet** and confirm the switch. DragonBreath first restores Automatic and verifies the original tables, then starts a new Quiet run. It checks the usual start conditions again, including CPU below 70 °C and GPU below 65 °C. If those checks fail it does not apply Quiet.
+- During a trial, calibration or boost, end that operation before applying Quiet. Use **Restore original** before changing the fan-stop checkbox on an applied Quiet profile.
+- When the CPU exceeds 50 °C, the 40% step remains active for 30 seconds after the CPU returns to 50 °C or lower. The dashboard counts down the remaining hold time. A fresh rise above 50 °C resets this timer.
+
+### Optional continuous airflow trial
+
+1. Try `dragonbreath --demo` first. Choose **Quiet**, uncheck **Allow fan stop** and select **Test 90 s**. The simulation includes a brief rise above 57 °C followed by a cool interval.
+2. Follow the first live session precautions. With **Allow fan stop** unchecked, run **Test 90 s** at idle. Watch actual RPM separately from the graph of requested percentages. Stop with **Cancel trial** if cooling seems inadequate, the fan clicks, or it repeatedly starts and stops.
 3. At 90 seconds, check for **Automatic** and verified restoration. If the trial passed and the fan sounded steady, choose **Apply profile** with the same settings. The fan can change speed briefly at this transition. Stay nearby. Closing to the tray keeps an applied profile running.
 
-| Observed condition | CPU request during Quiet |
+| Observed condition | CPU request during continuous Quiet |
 |---|---|
 | Starting a test or applied session | At least 40% until rotation is confirmed for three seconds |
 | CPU at or below 50 °C after startup and any holds | 31% continuously |
@@ -42,17 +49,17 @@ Use **Quiet** for continuous CPU airflow at idle. Steady retains the higher 40% 
 
 The 31% setting is a request. The helper confirms 1,600–6,500 RPM for three seconds during startup and gives up if rotation remains unconfirmed at eight seconds. After startup, RPM outside 1,400–6,500 or a polling gap over three seconds triggers a restoration attempt. The app does not repeatedly restart a stalling fan.
 
-To approve a trial, the app needs a measured low-speed interval. After ten seconds settling at the 31% request, the helper checks a rolling window of up to 20 readings. It needs at least 12 readings covering at least 12 seconds with median at most 2,200 RPM and a range no wider than 15% of the median. An incomplete or unstable trial can leave Apply disabled. These application checks cannot establish long-term reliability.
+To approve a trial, the app needs a measured low-speed interval. After ten seconds settling at the 31% request, the helper checks a rolling window of up to 20 readings. It needs at least 12 readings covering at least 12 seconds with median at most 2,200 RPM and a range no wider than 15% of the median. If the trial reports unstable rotation, keep Automatic active and check the fan. These application checks cannot establish long-term reliability.
 
 A steady request causes no repeated writes. The helper records the previous and requested curves before each transition. The GPU table and temperature breakpoints stay unchanged. Firmware may override a request. Editing a curve or loading a saved pair switches to fixed curves and a 30-second trial. Editing another point in Quiet returns the idle point to 40%. Only the built-in Quiet preset can hold 31% during applied control.
 
 ### Allow fan stop
 
-This optional Quiet setting requests 31% directly from rest without the usual 40% startup request. A fan that can keep spinning at 31% may have trouble starting there. The firmware may still use a faster startup pulse or start the fan on its own.
+The default Quiet setting requests 31% directly from rest without the usual 40% startup request. A fan that can keep spinning at 31% may have trouble starting there. The firmware may still use a faster startup pulse or start the fan on its own.
 
-1. Try `dragonbreath --demo` first. Choose **Quiet**, check **Allow fan stop** and click **Test 2 min**. This option starts unchecked each time the app launches.
+1. Try `dragonbreath --demo` first. Choose **Quiet**, leave **Allow fan stop** checked and click **Test 2 min**.
 2. Before a live trial, follow the first live session precautions. Restore Automatic, enable controls and wait for CPU below 46 °C and GPU below 45 °C. Remain awake, present and at idle. Select **Cancel trial** if the fan struggles, clicks or repeatedly restarts.
-3. The test allows up to 35 seconds to establish three seconds at zero RPM. It requests one direct start at 31%, even on a cool laptop. It checks startup, stable running speed and a return to zero for at least three seconds at the end. The trial uses the same stability test as continuous Quiet. A failed trial cannot authorize the option.
+3. The test allows up to 35 seconds to establish three seconds at zero RPM. It requests one direct start at 31%, even on a cool laptop. It checks startup, stable running speed and a return to zero for at least three seconds at the end. The trial uses the same stability test as continuous Quiet. If these checks fail, investigate the result before using direct apply.
 4. After two minutes verify **Automatic**. Check the displayed sampled startup peak and listen for a short surge. Polling can miss brief changes. If satisfied, choose **Apply profile** without changing the checkbox. If startup fails or is too noisy, uncheck **Allow fan stop** and run the continuous Quiet trial instead.
 
 | Applied CPU condition | Requested behavior |
@@ -92,7 +99,7 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 
 - With a tray host, **×** or **To tray** hides an applied profile and continues monitoring and recording. The tray menu lists the actual mode, including the Quiet variant, and the latest CPU and GPU readings. Merely selecting a preset leaves the mode unchanged. Reopen with **Show DragonBreath** or the launcher. The dashboard reopens on tray loss, connection loss, a heat warning or an unexpected end of applied control.
 - **×** during a trial, calibration or temporary boost requests restoration and waits for read-only monitoring before hiding. Without a tray, closing exits after requesting restoration. **Quit DragonBreath** or **Ctrl+Q** requests restoration and exits even when a tray is present. Use **Restore original** to end an applied run without quitting.
-- **Sleep and shutdown** interrupt the desktop polling loop. The app requests a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/) for active operations. When notified, it asks the helper to restore and drop control access before releasing the delay. The delay is time-limited and may be unavailable. Restore manually and verify Automatic before sleeping or shutting down. The open app keeps your profile selected in the editor. After wake, reconnect if needed and explicitly test and apply again. The helper uses a four-second input timeout and checks for gaps over five seconds using a clock that includes suspend time.
+- **Sleep and shutdown** interrupt the desktop polling loop. The app requests a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/) for active operations. When notified, it asks the helper to restore and drop control access before releasing the delay. The delay is time-limited and may be unavailable. Restore manually and verify Automatic before sleeping or shutting down. The open app keeps your profile selected in the editor. After wake, reconnect if needed, enable controls and apply Quiet again. Fixed profiles require a fresh trial. The helper uses a four-second input timeout and checks for gaps over five seconds using a clock that includes suspend time.
 - **☰ → About DragonBreath** shows the version of the running app.
 - **Profiles** stores up to 40 named pairs in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles last only for that session. Loading a profile changes the editor. The helper checks the pair again before use.
 - **Open at login** creates a desktop entry in `~/.config/autostart` or the equivalent XDG directory. It opens disconnected. The app always requires a separate action to authorize manual control.
