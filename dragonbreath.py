@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import gi
 gi.require_version('Gtk','4.0')
@@ -18,10 +19,12 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import controller as core
 from plots import draw
+from preferences import Preferences
+from tray import Tray
 
 CSS=b"""
-.gl-body {padding: 18px 22px 22px;}
-.gl-card {padding: 16px 18px;}
+.gl-body {padding: 12px 16px 16px;}
+.gl-card {padding: 12px 14px;}
 .gl-kicker {font-size: 11px; font-weight: 800; letter-spacing: 1.1px;}
 .gl-number {font-size: 30px; font-weight: 750; font-feature-settings: "tnum";}
 .gl-rpm {font-size: 20px; font-weight: 650; font-feature-settings: "tnum";}
@@ -60,6 +63,11 @@ class DragonBreath(Adw.Application):
         self.win=self.proc=self.sample=None
         self.control=self.closing=self.waiting=False
         self.hist=[collections.deque(maxlen=60) for _ in range(2)]
+        self.temps=[collections.deque(maxlen=60) for _ in range(2)]
+        self.demo_config=tempfile.TemporaryDirectory() if demo else None
+        self.prefs=Preferences(self.demo_config.name if demo else None)
+        self.tray=None
+        self.tray_ready=False
         self.selected=0
         self.values=[list(core.CPU),list(core.GPU)]
         self.last=0
@@ -75,8 +83,9 @@ class DragonBreath(Adw.Application):
             css.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(),css,800)
         self.win=Adw.ApplicationWindow(application=self,title='DragonBreath • GL63 Fan Control',
-                                        default_width=820,default_height=745)
+                                        default_width=820,default_height=682)
         self.win.connect('close-request',self.close_window)
+        self.win.set_icon_name('io.github.gl63.DragonBreath')
         shell=box(True,0)
         head=Adw.HeaderBar()
         head.set_title_widget(Adw.WindowTitle(title='DragonBreath',subtitle='MSI GL63 8RC   ·   16P6EMS1.104'))
@@ -85,10 +94,16 @@ class DragonBreath(Adw.Application):
         self.unlock=button('Enable controls',self.authorize,'suggested-action')
         head.pack_end(self.unlock)
         self.state=label('Demo' if self.demo else 'Offline','gl-chip')
-        title=add(box(),label('Cooling overview','gl-name',True),self.state)
+        self.history=Gtk.ToggleButton(label='Temperature history',valign=Gtk.Align.CENTER)
+        self.history.connect('toggled',self.history_mode)
+        self.hidebtn=button('To tray',self.minimize)
+        self.hidebtn.set_visible(False)
+        head.pack_start(self.hidebtn)
+        title=add(box(),label('Cooling overview','gl-name',True),self.history,self.state)
         self.cards=box(False,14)
         self.cards.set_homogeneous(True)
         self.metrics=[]
+        self.axes=[]
         for i,name in enumerate(('CPU    /    INTEL CORE i7','GPU    /    GTX 1050')):
             card=box(True,4,('card','gl-card'))
             t=label('— °C','gl-number',True)
@@ -96,8 +111,9 @@ class DragonBreath(Adw.Application):
             plot=Gtk.DrawingArea(content_height=46,hexpand=True)
             plot.set_draw_func(self.render,i)
             self.metrics.append((t,r,plot))
+            self.axes.append(label('Fan speed   ·   last 60 samples','dim-label gl-note'))
             add(card,label(name,'gl-kicker dim-label'),add(box(),t,r),plot,
-                label('Fan speed   ·   last 60 samples','dim-label gl-note'))
+                self.axes[i])
             self.cards.append(card)
         self.message=label('','gl-note gl-wrap',True)
         self.message.set_wrap(True)
@@ -115,7 +131,8 @@ class DragonBreath(Adw.Application):
         self.tab.connect('toggled',self.switch,0)
         self.tab2.connect('toggled',self.switch,1)
         tabs=add(box(False,0,('linked',)),self.tab,self.tab2)
-        row=add(box(),label('Fan curves','title-3',True),self.choose,tabs)
+        self.library=button('Profiles…',self.profiles)
+        row=add(box(),label('Fan curves','title-3',True),self.library,self.choose,tabs)
         self.description=label('','gl-note dim-label')
         self.description.set_wrap(True)
         self.plot=Gtk.DrawingArea(content_height=80,hexpand=True)
@@ -144,7 +161,14 @@ class DragonBreath(Adw.Application):
         actions=add(box(),self.boost,self.restore,label('',expand=True),self.trial,self.apply)
         self.hint=label('','gl-note dim-label')
         self.hint.set_wrap(True)
-        body=add(box(True,13,('gl-body',)),title,self.cards,self.message,self.editor,actions,self.hint)
+        self.login=Gtk.CheckButton(label='Open at login')
+        self.login.set_visible(not self.demo)
+        self.login.set_tooltip_text('Open the dashboard disconnected. No fan changes or authentication at login.')
+        self.login.set_active(self.prefs.login.exists())
+        self.login.connect('toggled',self.login_changed)
+        self.hint.set_hexpand(True)
+        footer=add(box(),self.hint,self.login)
+        body=add(box(True,10,('gl-body',)),title,self.cards,self.message,self.editor,actions,footer)
         scroll=Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                   vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,vexpand=True)
         scroll.set_child(body)
@@ -157,11 +181,93 @@ class DragonBreath(Adw.Application):
             self.launch(True)
         else:
             self.message.set_text('Connect to read fan speeds. Ubuntu will ask for administrator authentication.')
+            try:
+                self.tray=Tray(self.win.present,self.tray_status)
+            except (GLib.Error,ValueError,TypeError) as err:
+                print('Tray unavailable:',err,file=sys.stderr)
 
     def render(self,area,ctx,w,h,i):
         k=self.selected if i==2 else i
-        draw(ctx,w,h,self.values[k] if i==2 else self.hist[k],
-             'gpu' if k else 'cpu',Adw.StyleManager.get_default().get_dark(),i<2)
+        temp=i<2 and self.history.get_active()
+        series=self.values[k] if i==2 else (self.temps[k] if temp else self.hist[k])
+        draw(ctx,w,h,series,'gpu' if k else 'cpu',
+             Adw.StyleManager.get_default().get_dark(),i<2,temp)
+
+    def history_mode(self,*args):
+        temp=self.history.get_active()
+        self.history.set_label('Fan speed history' if temp else 'Temperature history')
+        for i,(_,_,plot) in enumerate(self.metrics):
+            self.axes[i].set_text(('Temperature  ·  0–100 °C' if temp else 'Fan speed')+'   ·   last 60 samples')
+            plot.queue_draw()
+
+    def tray_status(self,available):
+        self.tray_ready=available
+        self.hidebtn.set_visible(available)
+        if not available and not self.closing and not self.win.get_visible():
+            self.win.present()
+
+    def minimize(self):
+        if self.tray_ready and not self.control:
+            self.win.set_visible(False)
+
+    def login_changed(self,widget):
+        try:
+            self.prefs.startup(widget.get_active())
+        except (OSError,ValueError) as err:
+            widget.set_sensitive(False)
+            self.info('Login setting unchanged',str(err))
+
+    def info(self,title,body):
+        dialog=Adw.MessageDialog.new(self.win,title,body)
+        dialog.add_response('close','Close')
+        dialog.present()
+
+    def profiles(self):
+        try:
+            saved=self.prefs.load()
+        except (OSError,ValueError) as err:
+            self.info('Profiles unavailable',str(err))
+            return
+        d=Adw.MessageDialog.new(self.win,'Fan profiles','Demo profiles last until you close this window’s session.' if self.demo else 'Save both curves together. Loading only updates the editor.')
+        d.add_response('close','Close')
+        d.set_close_response('close')
+        pane=box(True,10)
+        name=Gtk.Entry(placeholder_text='New profile name',max_length=32,hexpand=True)
+        status=label('','gl-note')
+        status.set_wrap(True)
+        def save():
+            try:
+                self.prefs.save(name.get_text().strip(),self.values)
+            except (OSError,ValueError) as err:
+                status.set_text(str(err))
+                return
+            d.close()
+        def load(key):
+            self.values=[row[:] for row in saved[key]]
+            self.sync()
+            d.close()
+        def remove(key):
+            try:
+                self.prefs.remove(key)
+            except (OSError,ValueError) as err:
+                self.info('Profile unchanged',str(err))
+        def delete(key):
+            d.close()
+            self.confirm('Remove this profile?',key,'Remove',lambda:remove(key))
+        add(pane,add(box(),name,button('Save',save,'suggested-action')),status)
+        if saved:
+            listing=box(True,6)
+            for key in sorted(saved,key=str.casefold):
+                title=label(key,expand=True)
+                title.set_wrap(True)
+                listing.append(add(box(),title,button('Load',lambda k=key:load(k)),
+                                   button('Remove',lambda k=key:delete(k))))
+            scroll=Gtk.ScrolledWindow(min_content_height=min(220,48*len(saved)),
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+            scroll.set_child(listing)
+            pane.append(scroll)
+        d.set_extra_child(pane)
+        d.present()
 
     def sync(self):
         self.updating=True
@@ -206,6 +312,11 @@ class DragonBreath(Adw.Application):
         s=self.sample or {}
         active=s.get('active')
         preset=next((k for k,v in PROFILES.items() if v==self.values),'Custom')
+        for b in self.presets:
+            if b.get_label()==preset:
+                b.add_css_class('suggested-action')
+            else:
+                b.remove_css_class('suggested-action')
         self.description.set_text(preset+'   ·   '+{
             'Quiet':'Stored curves with fan stop at idle.',
             'Steady':'Keeps the CPU at 40% through the first step. GPU stays on its stored curve.',
@@ -224,6 +335,9 @@ class DragonBreath(Adw.Application):
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
         self.restore.set_label('Stop boost' if active=='boost' else 'Restore original')
         self.choose.set_sensitive(not active and not self.waiting)
+        self.library.set_sensitive(not active and not self.waiting)
+        self.hidebtn.set_sensitive(not self.control and self.sample is not None)
+        self.hidebtn.set_tooltip_text('Minimize read-only monitoring to the system tray')
         self.knobs.set_sensitive(not active and not self.waiting)
         self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+
               'Presets update both curves. Editing is local. Test the exact curve before applying it.')
@@ -303,16 +417,19 @@ class DragonBreath(Adw.Application):
         self.proc=self.sample=None
         self.waiting=self.control=False
         self.state.set_text('Offline')
+        if not self.closing and not self.win.get_visible():
+            self.win.present()
         self.message.set_text(msg+' If a change was interrupted, run sudo gl63-fans-restore.')
         for i,(t,r,plot) in enumerate(self.metrics):
             t.set_text('— °C')
             r.set_text('— RPM')
             self.hist[i].clear()
+            self.temps[i].clear()
             plot.queue_draw()
         self.refresh()
 
     def command(self,op):
-        if not self.proc or (self.waiting and not self.sample):
+        if not self.proc or self.waiting:
             return
         req={'op':op}
         if op in ('test','apply'):
@@ -336,6 +453,7 @@ class DragonBreath(Adw.Application):
             rpm=s[('cr','gr')[i]]
             r.set_text(f'{rpm:,} RPM')
             self.hist[i].append(rpm)
+            self.temps[i].append(s[('cpu','gpu')[i]])
             plot.queue_draw()
         state={'test':'Trial','apply':'Manual','boost':'Cooler Boost'}.get(s['active'])
         if not state:
@@ -354,7 +472,7 @@ class DragonBreath(Adw.Application):
             elif not self.control:
                 info='Read-only monitoring. Enable controls to run a trial.'
             else:
-                info='Choose Steady to test a constant CPU fan speed at idle.'
+                info='Select a profile, then test both curves for 30 seconds.'
         self.message.set_text(info)
         self.refresh()
 
@@ -367,6 +485,8 @@ class DragonBreath(Adw.Application):
 
     def close_window(self,*args):
         self.closing=True
+        if self.tray:
+            self.tray.close()
         if self.proc:
             self.proc.stdin.close()
             try:

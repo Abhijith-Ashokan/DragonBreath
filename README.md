@@ -4,12 +4,25 @@ A native GTK4 fan monitor and experimental fan controller for the MSI GL63 8RC o
 
 > **Hardware support** — GL63 8RC · MS-16P6 · 16P6EMS1.104 only. The offline demo works without this hardware. Do not copy the register map to a different laptop.
 
+## Desktop features in 0.2.0
+
+- **Profiles** saves both fan curves under one name. Use **Load** to put a saved pair in the editor and **Remove** to delete it. Loading a profile never changes the fans. The app stores up to 40 entries in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles are temporary.
+- **Temperature history** switches both charts between RPM and temperature. Each view retains 60 samples per chip in memory. Temperature charts span 0–100 °C.
+- **To tray** hides the connected read-only dashboard when a StatusNotifier host is available. Reopen from the panel item, its **Show DragonBreath** menu or the app launcher. On GNOME the host usually comes from an AppIndicator extension. If the host disappears, the window reopens. The button is disabled while manual controls are authorized. Closing the window still exits.
+- **Open at login** is optional. It creates a user autostart entry at `~/.config/autostart/io.github.gl63.DragonBreath.desktop` or the equivalent XDG path. It opens the disconnected dashboard and leaves firmware in charge. Authorization and manual fan control always require a separate action.
+- The compact layout highlights the current preset and lines up curve points with their sliders.
+
 ## Validation status
 
-**Experimental 0.1.1**
-DragonBreath is an independent GNOME utility. MSI has not validated it. The GL63’s observed readouts match the community profile. One GL63 completed a live RPM check and held about 2,400 RPM during an attended idle trial with the 40% CPU setting. Long-term cooling, load behavior and real-world recovery remain unverified. Keep original cooling in use if those risks are unacceptable.
+**Experimental 0.2.0**
+
+DragonBreath is an independent GNOME utility. MSI has not validated it. The GL63’s observed readouts match the community profile. On the earlier build, one GL63 completed a live RPM check and held about 2,400 RPM during an attended idle trial with the 40% CPU setting. Long-term cooling, load behavior and real-world recovery remain unverified. Keep original cooling in use if those risks are unacceptable.
+
+The 0.2.0 checks cover the controller simulator, saved profiles, login entries, tray message formats and the application flow with stand-in widgets. The updated GTK window and live desktop indicator still need testing on a real Ubuntu session.
 
 ## Install on Ubuntu
+
+Already using Glide? Restore Automatic, close the old window, then install this package in place. The Debian package remains `gl63-fans` to preserve the existing launcher command and recovery path. Both `dragonbreath` and `gl63-fans` launch the renamed app.
 
 To build locally, install Git and dpkg if needed, then run
 
@@ -17,7 +30,7 @@ To build locally, install Git and dpkg if needed, then run
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.1.1_all.deb
+sudo apt install ./gl63-fans_0.2.0_all.deb
 dragonbreath --demo
 ```
 
@@ -64,7 +77,7 @@ This checks the root-owned recovery record in `/var/lib/gl63-fans/restore.json`.
 
 If connection fails, check `modinfo ec_sys` and `sudo cat /sys/module/ec_sys/parameters/write_support` after Connect. The parameter normally reads N when idle. A missing debugfs endpoint or policy restriction can prevent operation. Do not disable system security features for this program.
 
-To uninstall, restore and verify Automatic, close DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.
+To uninstall, switch off **Open at login**, restore and verify Automatic, close DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.
 
 ## Audit and rebuild
 
@@ -75,5 +88,7 @@ From the source folder run `/usr/bin/python3 -m unittest -v` and `./build.sh`. B
 - [ISW device tables and register definitions](https://github.com/YoyPa/isw/blob/master/etc/isw.conf) and [monitoring implementation](https://github.com/YoyPa/isw/blob/master/isw)
 - [GL63 community report and closed proposal](https://github.com/MControlSuite/msi-ec/pull/758) and [community EC mode mapping](https://github.com/MControlSuite/msi-ec/blob/main/msi-ec.c)
 - [Linux ec_sys driver and write warning](https://codebrowser.dev/linux/linux/drivers/acpi/ec_sys.c.html)
+
+On a Linux host with D-Bus installed, run `dbus-run-session -- /usr/bin/python3 check_tray.py` to test registration against a temporary watcher. This does not require the MSI hardware.
 
 For the optional 30-second workflow test, run `/usr/bin/python3 check_flow.py`. It exercises the real GLib event loop, pipes and simulator with stand-in widgets. It does not render the native window.

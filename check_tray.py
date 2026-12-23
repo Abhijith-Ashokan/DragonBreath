@@ -1,0 +1,49 @@
+"""Run only with dbus-run-session -- /usr/bin/python3 check_tray.py."""
+import time
+from gi.repository import Gio,GLib
+from tray import Tray, WATCH, ITEM, PATH, MENU, BAR, V
+
+context=GLib.MainContext.default()
+def wait(f):
+    end=time.monotonic()+4
+    while not f():
+        context.iteration(False)
+        time.sleep(.005)
+        assert time.monotonic()<end, 'D-Bus did not respond'
+
+def run():
+    events=[]
+    ready=[]
+    watcher_xml='<node><interface name="'+WATCH+'"><method name="RegisterStatusNotifierItem"><arg type="s"/></method></interface></node>'
+    info=Gio.DBusNodeInfo.new_for_xml(watcher_xml)
+    bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+    def register(bus,sender,path,iface,method,args,inv):
+        events.append(args.unpack()[0])
+        inv.return_value(None)
+    reg=bus.register_object('/StatusNotifierWatcher',info.interfaces[0],register,None,None)
+    owner=Gio.bus_own_name_on_connection(bus,WATCH,Gio.BusNameOwnerFlags.DO_NOT_QUEUE,None,None)
+    t=Tray(lambda:events.append('shown'),ready.append)
+    def call(path,iface,name,args):
+        replies=[]
+        def done(bus,response):
+            replies.append(bus.call_finish(response).unpack())
+        bus.call(bus.get_unique_name(),path,iface,name,args,None,Gio.DBusCallFlags.NONE,2000,None,done)
+        wait(lambda:replies)
+        return replies[0]
+    wait(lambda: True in ready)
+    assert events==[PATH]
+    props=call(PATH,'org.freedesktop.DBus.Properties','GetAll',V('(s)',(ITEM,)))[0]
+    assert props['Menu']==MENU and props['Title']=='DragonBreath'
+    tree=call(MENU,BAR,'GetLayout',V('(iias)',(0,-1,[])))
+    assert tree[1][2][0][1]['label']=='Show DragonBreath'
+    call(MENU,BAR,'Event',V('(isvu)',(1,'clicked',V('i',0),0)))
+    call(PATH,ITEM,'Activate',V('(ii)',(0,0)))
+    assert events[1:]==['shown','shown']
+    Gio.bus_unown_name(owner)
+    wait(lambda:ready[-1] is False)
+    t.close()
+    bus.unregister_object(reg)
+    print('Tray registration, menu, activation and loss of watcher passed')
+
+if __name__=='__main__':
+    run()

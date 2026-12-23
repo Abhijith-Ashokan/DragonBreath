@@ -1,0 +1,82 @@
+"""Per-user profiles and opt-in session startup. Never imported by the EC helper."""
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from controller import curves
+
+START = """[Desktop Entry]
+Type=Application
+Name=DragonBreath
+Exec=/usr/bin/dragonbreath
+TryExec=/usr/bin/dragonbreath
+Terminal=false
+Comment=Open the cooling dashboard without connecting to hardware
+"""
+PRESETS = ('quiet', 'steady', 'performance', 'custom')
+
+
+def atomic_text(path, text):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def validate(name, pair):
+    if (not isinstance(name, str) or not 1 <= len(name) <= 32 or
+            not name.isprintable() or name.strip() != name or name.casefold() in PRESETS):
+        raise ValueError('Use a unique name of 1–32 characters, distinct from the presets.')
+    if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+        raise ValueError('Expected CPU and GPU settings.')
+    return [list(row) for row in curves(*pair)]
+
+
+class Preferences:
+    def __init__(self, base=None):
+        config = Path(base or os.getenv('XDG_CONFIG_HOME') or Path.home()/'.config')
+        self.path = config/'dragonbreath'/'profiles.json'
+        self.login = config/'autostart'/'io.github.gl63.DragonBreath.desktop'
+
+    def load(self):
+        if not self.path.exists():
+            return {}
+        if self.path.stat().st_size > 65536:
+            raise ValueError('Profiles file is too large.')
+        rows = json.loads(self.path.read_text(encoding='utf-8'))
+        if not isinstance(rows, dict) or len(rows) > 40:
+            raise ValueError('Invalid profiles file.')
+        return {key: validate(key, pair) for key, pair in rows.items()}
+
+    def save(self, key, pair):
+        rows = self.load()
+        if len(rows) >= 40:
+            raise ValueError('Remove a profile before saving another.')
+        if any(key.casefold() == name.casefold() for name in rows):
+            raise ValueError('That name is already in use. Choose another or remove it first.')
+        rows[key] = validate(key, pair)
+        self._commit(rows)
+
+    def remove(self, key):
+        rows = self.load()
+        if key in rows:
+            del rows[key]
+            self._commit(rows)
+
+    def _commit(self, rows):
+        atomic_text(self.path, json.dumps(rows, indent=2, ensure_ascii=False)+'\n')
+
+    def startup(self, enabled):
+        if self.login.exists() and self.login.read_text() != START:
+            raise ValueError('The login entry was modified outside DragonBreath.')
+        if enabled:
+            atomic_text(self.login, START)
+        else:
+            self.login.unlink(missing_ok=True)

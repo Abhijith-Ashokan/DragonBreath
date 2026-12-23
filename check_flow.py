@@ -21,7 +21,17 @@ def wait(f,t=4):
         time.sleep(.02)
         assert time.monotonic()<deadline,repr(a.sample)
 wait(lambda:a.sample)
+assert a.temps[0] and a.temps[1]
+a.history_mode()
 a.preset('Steady')
+a.prefs.save('Focus',a.values)
+assert a.prefs.load()['Focus']==a.values
+a.prefs.remove('Focus')
+a.profiles()
+a.tray_status(True)
+a.minimize()
+a.win.set_visible.assert_not_called()
+a.tray_status(False)
 assert a.values[0][0]==40
 a.command('test')
 wait(lambda:a.sample['active']=='test')

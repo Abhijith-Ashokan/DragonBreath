@@ -1,0 +1,56 @@
+"""Check the real GVariant serialization without starting a session bus."""
+from unittest.mock import Mock
+import unittest
+try:
+    import gi
+except ImportError:
+    gi=None
+if gi:
+    from tray import Gio,Tray,XML,ITEM,BAR,MENU,PATH,V
+
+
+@unittest.skipUnless(gi, 'Requires system Python with PyGObject')
+class TrayTests(unittest.TestCase):
+    def setUp(self):
+        self.tray=object.__new__(Tray)
+        self.tray.present=Mock()
+
+    def send(self,name,args,iface=BAR):
+        invocation=Mock()
+        self.tray.handle(None,None,PATH if iface==ITEM else MENU,
+                         iface,name,args,invocation)
+        invocation.return_value.assert_called_once()
+        data=invocation.return_value.call_args.args[0]
+        return data.unpack() if data is not None else ()
+
+    def test_properties(self):
+        node=Gio.DBusNodeInfo.new_for_xml(XML)
+        for iface in node.interfaces:
+            for prop in iface.properties:
+                value=self.tray.get(None,None,None,iface.name,prop.name)
+                self.assertEqual(value.get_type_string(),prop.signature)
+
+    def test_menu(self):
+        rev,root=self.send('GetLayout',V('(iias)',(0,-1,[])))
+        self.assertEqual(rev,1)
+        self.assertEqual(root[2][0][1]['label'],'Show DragonBreath')
+        props=self.send('GetGroupProperties',V('(aias)',([1],[])))[0]
+        self.assertEqual(props[0][1]['visible'],True)
+        self.assertEqual(self.send('GetProperty',V('(is)',(1,'label'))),('Show DragonBreath',))
+        self.assertEqual(self.send('AboutToShow',V('(i)',(0,))),(False,))
+        self.assertEqual(self.send('AboutToShowGroup',V('(ai)',([0],))),([],[]))
+
+    def test_activation(self):
+        self.send('Event',V('(isvu)',(1,'hovered',V('i',0),0)))
+        self.tray.present.assert_not_called()
+        self.send('Event',V('(isvu)',(1,'clicked',V('i',0),0)))
+        self.send('Activate',V('(ii)',(0,0)),ITEM)
+        self.send('EventGroup',V('(a(isvu))',([(1,'clicked',V('i',0),0)],)))
+        self.assertEqual(self.tray.present.call_count,3)
+
+    def test_unavailable(self):
+        self.tray.generation=1
+        self.tray.availability=Mock()
+        self.tray.disappear()
+        self.tray.registered(Mock(),None,1)
+        self.tray.availability.assert_called_once_with(False)
