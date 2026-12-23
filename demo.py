@@ -38,7 +38,7 @@ class Sim(Dummy):
         t=time.monotonic()
         boost=self.mem[0x98]&128
         auto=self.mem[0xf4]==core.AUTO
-        if self.record and self.record['kind']=='calibrate':
+        if self.record and (self.record['kind']=='calibrate' or self.record.get('policy')=='quiet-stop'):
             self.mem[0x68]=round(39+2*math.sin(t/6))
         elif auto:
             self.mem[0x68]=round(41+3*math.sin(t/6))

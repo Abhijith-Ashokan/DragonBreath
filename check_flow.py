@@ -37,6 +37,25 @@ if '--calibrate' in sys.argv:
     a.close_window()
     print('Calibration workflow passed',result)
     sys.exit(0)
+if '--fan-stop' in sys.argv:
+    a.allow_stop=True
+    a.refresh()
+    assert a.policy()=='quiet-stop'
+    a.command('test')
+    wait(lambda:a.sample.get('quiet_floor')==0)
+    wait(lambda:a.sample.get('quiet_floor')==31,8)
+    wait(lambda:a.sample.get('quiet_floor')==0,75)
+    wait(lambda:a.sample['approved'],65)
+    assert a.sample['approved_policy']=='quiet-stop' and a.sample['original']
+    print(a.sample['notice'],flush=True)
+    a.command('apply')
+    wait(lambda:a.sample['active']=='apply')
+    assert a.sample['quiet_floor']==0
+    a.command('restore')
+    wait(lambda:a.sample['original'])
+    a.close_window()
+    print('Quiet fan stop workflow passed')
+    sys.exit(0)
 if '--quiet' in sys.argv:
     assert a.policy()=='quiet'
     a.command('test')

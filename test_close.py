@@ -130,6 +130,37 @@ class CloseTests(unittest.TestCase):
         self.assertTrue(a.closing)
         self.assertEqual(p.wait(2),0)
 
+    def test_fan_stop_is_opt_in_and_needs_its_own_trial(self):
+        a=self.a
+        a.win=None
+        with patch.object(gui,'Tray'):
+            a.do_activate()
+        a.trial,a.apply,a.stop_toggle=MagicMock(),MagicMock(),MagicMock()
+        a.control=True
+        a.sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,boost=False,
+                      cpu=40,gpu=37,approved=a.values,approved_policy='quiet')
+        self.assertEqual(a.policy(),'quiet')
+        a.stop_toggle.get_active.return_value=True
+        a.stop_changed(a.stop_toggle)
+        self.assertEqual(a.policy(),'quiet-stop')
+        a.trial.set_label.assert_called_with('Test 2 min')
+        a.apply.set_sensitive.assert_called_with(False)
+        a.sample['cpu']=46
+        a.refresh()
+        a.trial.set_sensitive.assert_called_with(False)
+        a.sample.update(cpu=40,approved_policy='quiet-stop')
+        a.refresh()
+        a.apply.set_sensitive.assert_called_with(True)
+        a.sample.update(active='test',quiet_floor=0)
+        a.refresh()
+        a.stop_toggle.set_sensitive.assert_called_with(False)
+        self.assertEqual(a.display_row(0)[0],0)
+        self.assertEqual(a.values[0][0],31)
+        a.sample=None
+        a.preset('Steady')
+        self.assertEqual(a.policy(),'fixed')
+        a.stop_toggle.set_visible.assert_called_with(False)
+
     def test_quiet_editor_and_trial_identity(self):
         a=self.a
         a.win=None

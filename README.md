@@ -2,7 +2,7 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.2 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.3 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
@@ -20,10 +20,13 @@ Live calibration makes experimental controller writes below the usual idle reque
 | Profile | CPU behavior at idle | GPU curve | Trial |
 |---|---|---|---|
 | Quiet | Starts at 40%, then holds 31% continuously at low temperatures | Original | 90 s |
+| Quiet + Allow fan stop | Allows zero RPM, requests 31% at 46 °C and speeds up above 50 °C | Original | 2 min |
 | Steady | Requests at least 40% continuously | Original | 30 s |
 | Performance | Requests at least 42% | Starts at 53% | 30 s |
 
-**New in v0.4.2** · Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. Quiet holds each higher step for 30 seconds after the temperature drops back to its breakpoint or lower. RPM depends on the laptop.
+**New in v0.4.3** · Choose **Quiet → Allow fan stop → Test 2 min** to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental and off by default. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
+
+By default Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. Quiet holds each higher step for 30 seconds after the temperature drops back to its breakpoint or lower. RPM depends on the laptop.
 
 Choose **Quiet → Test 90 s** and stay at idle. The app checks whether the CPU fan maintains a stable lower speed before enabling **Apply until close**. The trial restores Automatic first, so a change of speed at the end is expected. Read [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing.
 
@@ -65,7 +68,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.2_all.deb
+sudo apt install ./gl63-fans_0.4.3_all.deb
 dragonbreath --demo
 ```
 
@@ -102,7 +105,7 @@ If **Restore original** fails, quit and run `sudo gl63-fans-restore`. The recove
 
 ## Verification
 
-On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.4 Quiet timing, recovery and display logic have simulator coverage. A v0.4.0 trial on the same laptop showed about 2,370–2,390 RPM during the 40% hold. A short v0.4.1 calibration measured a median of 1,859 RPM at 31% after a running start. The v0.4.2 policy has simulator coverage. Sustained rotation, cooling under load and native desktop behavior still need verification on hardware. DragonBreath is an independent project with no MSI endorsement.
+On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.4 Quiet timing, recovery and display logic have simulator coverage. A v0.4.0 trial on the same laptop showed about 2,370–2,390 RPM during the 40% hold. A short v0.4.1 calibration measured a median of 1,859 RPM at 31% after a running start. A v0.4.2 trial showed about 1,880 RPM during continuous Quiet. Direct starts from rest and automatic stops in v0.4.3 have only been tested in simulation. Sustained cooling under load still needs hardware verification. DragonBreath is an independent project with no MSI endorsement.
 
 Run from the checkout with the GUI dependencies installed. These checks use simulated hardware.
 
@@ -110,6 +113,7 @@ Run from the checkout with the GUI dependencies installed. These checks use simu
 /usr/bin/python3 -m unittest -v
 /usr/bin/python3 check_flow.py
 /usr/bin/python3 check_flow.py --quiet
+/usr/bin/python3 check_flow.py --fan-stop
 /usr/bin/python3 check_flow.py --calibrate
 dbus-run-session -- /usr/bin/python3 check_tray.py
 /usr/bin/python3 render_charts.py

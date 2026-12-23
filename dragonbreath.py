@@ -75,6 +75,7 @@ class DragonBreath(Adw.Application):
         self.focus_step=0
         self.selected=0
         self.adaptive=True
+        self.allow_stop=False
         self.values=[list(core.QUIET_CPU),list(core.GPU)]
         self.last=0
 
@@ -194,7 +195,10 @@ class DragonBreath(Adw.Application):
             self.scales.append((scale,cap,pct))
             self.knobs.append(add(col,cap,scale,pct))
         self.knobs.set_visible(False)
-        details=add(box(),self.description,self.precise)
+        self.stop_toggle=Gtk.CheckButton(label='Allow fan stop')
+        self.stop_toggle.connect('toggled',self.stop_changed)
+        self.stop_toggle.set_tooltip_text('Quiet only · Start at 46 °C and allow a stop after sustained cooling.')
+        details=add(box(),self.description,self.stop_toggle,self.precise)
         self.editor=add(box(True,4,('card','gl-card')),row,details,self.plot,self.knobs)
         self.boost=button('Cooler Boost · 60 s',lambda:self.ask('boost'))
         self.restore=button('Restore original',lambda:self.command('restore'))
@@ -302,7 +306,7 @@ class DragonBreath(Adw.Application):
 
     def end_drag(self,gesture,dx,dy):
         self.move_drag(gesture,dx,dy)
-        self.adaptive=self.policy()=='quiet'
+        self.adaptive=self.policy()!='fixed'
         self.drag=None
         self.sync()
         self.leave_plot()
@@ -390,7 +394,7 @@ class DragonBreath(Adw.Application):
         status=label('','gl-note')
         status.set_wrap(True)
         def save():
-            if self.policy()=='quiet':
+            if self.policy()!='fixed':
                 status.set_text('Quiet is built in. Only fixed curves can be saved here.')
                 return
             try:
@@ -427,8 +431,18 @@ class DragonBreath(Adw.Application):
         d.set_extra_child(pane)
         d.present()
 
+    def stop_changed(self,widget):
+        if self.editable():
+            self.allow_stop=widget.get_active()
+            self.refresh()
+
     def policy(self):
-        return 'quiet' if self.adaptive and self.values==PROFILES['Quiet'] else 'fixed'
+        if not self.adaptive or self.values!=PROFILES['Quiet']:
+            return 'fixed'
+        return 'quiet-stop' if self.allow_stop else 'quiet'
+
+    def trial_label(self):
+        return {'quiet-stop':'Test 2 min','quiet':'Test 90 s','fixed':'Test 30 s'}[self.policy()]
 
     def display_row(self,i):
         floor=(self.sample or {}).get('quiet_floor')
@@ -450,7 +464,7 @@ class DragonBreath(Adw.Application):
             scale.set_range(floors[j],100)
             scale.set_value(self.display_row(i)[j])
             pct.set_text(str(self.display_row(i)[j])+'%')
-            if i==0 and j==0 and self.policy()=='quiet':
+            if i==0 and j==0 and self.policy()!='fixed':
                 scale.set_tooltip_text('31% is exclusive to Quiet. Editing switches to fixed curves.')
             else:
                 scale.set_tooltip_text('Idle fan off or ≥ '+str(floors[1])+'%' if j==0 else 'Minimum '+str(floors[j])+'%')
@@ -489,8 +503,12 @@ class DragonBreath(Adw.Application):
                 b.add_css_class('suggested-action')
             else:
                 b.remove_css_class('suggested-action')
+        fan_stop=self.policy()=='quiet-stop'
+        self.stop_toggle.set_visible(self.policy()!='fixed')
+        self.stop_toggle.set_sensitive(self.editable() and not self.drag)
         self.description.set_text(preset+'   ·   '+{
-            'Quiet':'31% at idle after a 40% start · Higher speeds above 50 °C · GPU curve unchanged.',
+            'Quiet':('Start at 46 °C · 31% running · Stop after cooling to 41 °C' if fan_stop else
+                     '31% at idle after a 40% start · Higher speeds above 50 °C · GPU curve unchanged.'),
             'Stored':'Fixed factory curves. Select Quiet for adaptive timing.',
             'Steady':'Keeps the CPU at 40% through the first step. GPU stays on its stored curve.',
             'Performance':'Both fans run at idle and rise to 100% at the top step.',
@@ -502,10 +520,11 @@ class DragonBreath(Adw.Application):
         self.connectbtn.set_sensitive(not self.proc)
         self.unlock.set_visible(not self.demo and not self.control)
         self.unlock.set_sensitive(bool(self.sample and not self.waiting))
-        self.trial.set_label('Test 90 s' if self.policy()=='quiet' else 'Test 30 s')
+        self.trial.set_label(self.trial_label())
         self.calibrate.set_sensitive(bool(ready and s['cpu']<45 and s['gpu']<45))
         self.calibrate.set_tooltip_text('Enable controls in Automatic with both chips below 45 °C. Tests CPU idle RPM only.')
-        self.trial.set_sensitive(ready)
+        trial_ready=ready and (not fan_stop or (s['cpu']<core.START_TEMP and s['gpu']<45))
+        self.trial.set_sensitive(trial_ready)
         self.boost.set_sensitive(ready)
         approved=s.get('approved')==self.values and s.get('approved_policy')==self.policy()
         self.apply.set_sensitive(bool(ready and approved))
@@ -527,12 +546,14 @@ class DragonBreath(Adw.Application):
             hint='Let the trial finish and return to Automatic to unlock Apply.'
         elif active:
             hint='Restore original settings before sleep or shutdown.'
+        elif ready and not approved and not trial_ready:
+            hint='Start the trial below 46 °C CPU and 45 °C GPU.'
         elif ready and not approved:
-            trial='Test 90 s' if self.policy()=='quiet' else 'Test 30 s'
+            trial=self.trial_label()
             hint=f'To unlock Apply, finish {trial} with these exact settings.'
         elif ready:
             hint='Trial passed. Check the readings before applying.'
-        elif self.policy()=='quiet':
+        elif self.policy()!='fixed':
             hint='Editing or loading switches to fixed curves. Only Quiet supports 31%.'
         else:
             hint='Drag points up or down. Test both curves before applying.'
@@ -618,7 +639,15 @@ class DragonBreath(Adw.Application):
         detail=('Simulation only.' if self.demo else
              'This changes the embedded controller. Stay nearby and stop if cooling behaves unexpectedly. '
              'Restoration after an interruption cannot be guaranteed.')
-        if op!='boost' and self.policy()=='quiet':
+        if op!='boost' and self.policy()=='quiet-stop':
+            msg='Test Quiet with fan stop?' if op=='test' else 'Apply Quiet with fan stop?'
+            detail+='\n\n'+('Stay idle for two minutes. The test waits for zero RPM, requests a direct 31% start, '
+                              'checks rotation and waits for a full stop before restoring Automatic. '
+                              if op=='test' else 'The CPU fan can stay off until 46 °C, then starts directly at 31%. ')
+            detail+=('After at least a minute of rotation and 30 seconds at or below 41 °C, the CPU fan may stop. '
+                     'Higher steps remain available above 50 °C. Firmware may briefly spin faster. '
+                     'Stop if the fan struggles to start. The percentages below show the running curve.')
+        elif op!='boost' and self.policy()=='quiet':
             msg='Test Quiet for 90 seconds?' if op=='test' else 'Apply adaptive Quiet until close?'
             detail+='\n\nQuiet starts at 40% to confirm rotation, then requests 31% up to 50 °C. ' \
                     'The CPU fan stays on at idle. Higher steps can fall after 30 seconds. ' \

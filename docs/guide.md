@@ -23,11 +23,11 @@ The helper requests **40 → 37 → 34 → 31 → 28 → 25%** in order. Each st
 
 Both chip temperatures must remain valid and below 50 °C. The helper allows up to six seconds for initial rotation. Once spinning, a CPU reading outside 1,200–6,000 RPM or a drop greater than 30% from the previous median ends calibration. A baseline below 1,800 RPM, a measured range wider than 10% of the median, or a median increase greater than 10% also stops progression. The time limit is 135 seconds and a gap over three seconds between samples aborts the test when polling resumes. The helper also attempts to restore Automatic on lost communication or changed settings. These are conservative application checks, not manufacturer specifications.
 
-**Apply until close** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request for fixed CPU curves. Calibration clears previous trial approval. Select your profile and let **Test 90 s** (Quiet) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
+**Apply until close** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request for fixed CPU curves. Calibration clears previous trial approval. Select your profile and let **Test 90 s** (continuous Quiet), **Test 2 min** (Quiet with fan stop) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
 
 ## Adaptive Quiet
 
-Use **Quiet** for continuous CPU airflow at idle. Steady retains the higher 40% idle request. Both use the original GPU curve. The previous Quiet policy allowed the fan to stop, which could lead to repeated starts during light work.
+Use **Quiet** for continuous CPU airflow at idle. Steady retains the higher 40% idle request. Both use the original GPU curve. For silence between cooling cycles, see [Allow fan stop](#allow-fan-stop).
 
 1. Try `dragonbreath --demo` first. Choose **Quiet → Test 90 s**. The simulation includes a brief rise above 57 °C followed by a cool interval.
 2. Follow the first live session precautions. Choose **Quiet → Test 90 s** at idle. Watch actual RPM separately from the graph of requested percentages. Stop with **Restore original** if cooling seems inadequate, the fan clicks, or it repeatedly starts and stops.
@@ -45,6 +45,25 @@ The 31% setting is a request. The helper confirms 1,600–6,500 RPM for three se
 To approve a trial, the app needs a measured low-speed interval. After ten seconds settling at the 31% request, the helper checks a rolling window of up to 20 readings. It needs at least 12 readings covering at least 12 seconds with median at most 2,200 RPM and a range no wider than 15% of the median. An incomplete or unstable trial can leave Apply disabled. These application checks cannot establish long-term reliability.
 
 A steady request causes no repeated writes. The helper records the previous and requested curves before each transition. The GPU table and temperature breakpoints stay unchanged. Firmware may override a request. Editing a curve or loading a saved pair switches to fixed curves and a 30-second trial. Editing another point in Quiet returns the idle point to 40%. Only the built-in Quiet preset can hold 31% during applied control.
+
+### Allow fan stop
+
+This optional Quiet setting requests 31% directly from rest without the usual 40% startup request. A fan that can keep spinning at 31% may have trouble starting there. The firmware may still use a faster startup pulse or start the fan on its own.
+
+1. Try `dragonbreath --demo` first. Choose **Quiet**, check **Allow fan stop** and click **Test 2 min**. This option starts unchecked each time the app launches.
+2. Before a live trial, follow the first live session precautions. Restore Automatic, enable controls and wait for CPU below 46 °C and GPU below 45 °C. Remain awake, present and at idle. Select **Restore original** if the fan struggles, clicks or repeatedly restarts.
+3. The test allows up to 35 seconds to establish three seconds at zero RPM. It requests one direct start at 31%, even on a cool laptop. It checks startup, stable running speed and a return to zero for at least three seconds at the end. The trial uses the same stability test as continuous Quiet. A failed trial cannot authorize the option.
+4. After two minutes verify **Automatic**. Check the displayed sampled startup peak and listen for a short surge. Polling can miss brief changes. If satisfied, choose **Apply until close** without changing the checkbox. If startup fails or is too noisy, uncheck **Allow fan stop** and run the continuous Quiet trial instead.
+
+| Applied CPU condition | Requested behavior |
+|---|---|
+| Stopped below 46 °C | Allow the fan to remain off |
+| Reaches 46–50 °C | Start directly at 31% |
+| Above 50 °C | Allow higher steps immediately, with the usual 30-second step-down delay |
+| Running between 42 and 45 °C | Keep running |
+| At or below 41 °C for 30 consecutive seconds and running for at least 60 seconds | Release the idle request to 0% and allow the fan to coast to a stop |
+
+The two timers overlap. Once started, a warm sample resets the cool interval. If the tachometer does not reach 1,600 RPM within five seconds or cannot confirm rotation within eight seconds, DragonBreath attempts to restore Automatic. The controller does not repeatedly pulse the fan to force a start. A request of 0% leaves the decision to stop with the firmware. Keep the dashboard open and attended.
 
 ## Curves and limits
 
