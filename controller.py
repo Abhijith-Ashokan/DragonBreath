@@ -3,6 +3,7 @@
 Installed root-owned. The GUI runs separately as the desktop user.
 """
 import contextlib
+import errno
 import fcntl
 import json
 import math
@@ -31,6 +32,24 @@ def check(condition, msg):
     if not condition:
         raise ValueError(msg)
 
+def temperature_fault(sample, calibration=False):
+    """Distinguish sensor plausibility from idle-only calibration limits."""
+    for sensor in ('cpu', 'gpu'):
+        degrees = sample[sensor]
+        if not 10 <= degrees <= 110:
+            return f'Temperature reading invalid · {sensor.upper()} {degrees} °C.'
+        if calibration and degrees >= 50:
+            return f'Idle temperature limit reached · {sensor.upper()} {degrees} °C.'
+    return ''
+
+
+def heat_warning(sample):
+    if sample['cpu'] >= 80 or sample['gpu'] >= 75:
+        return (f"High temperature · CPU {sample['cpu']} °C · GPU {sample['gpu']} °C. "
+                "Reduce load and check fan speeds.")
+    return ''
+
+
 def check_machine():
     for key, expected in [('product_name','GL63 8RC'),('board_name','MS-16P6')]:
         check((Path('/sys/class/dmi/id')/key).read_text().strip()==expected,
@@ -45,48 +64,75 @@ def curves(cpu,gpu):
         check(list(seq)==sorted(seq),'Fan speeds must rise or stay level.')
     return tuple(cpu),tuple(gpu)
 
-QUIET_TRIAL = 180
-MIN_RUN, COOL_TIME, DOWN_DELAY = 120, 60, 30
-COOL_BELOW = 43
+QUIET_TRIAL = 90
+QUIET_IDLE = 31
+QUIET_CPU = (QUIET_IDLE,) + CPU[1:]
+DOWN_DELAY = 30
+
 
 def quiet_curve(floor):
-    # Raise low steps only. The EC retains its full response to increasing heat.
+    """Only raise lower steps. Higher cooling requests remain available in firmware."""
     return tuple(max(v, floor) for v in CPU)
 
+
+def quiet_record(row):
+    """Accept exact Quiet overlays, including legacy zero-idle recovery records."""
+    check(type(row) in (tuple, list) and len(row) == len(CPU)
+          and all(type(value) is int for value in row)
+          and row[0] in (*CPU, QUIET_IDLE) and tuple(row) == quiet_curve(row[0]),
+          'Unknown Quiet recovery table.')
+    return tuple(row)
+
+
 class QuietPolicy:
-    """CPU-only hysteresis. Inputs are elapsed-clock seconds, degrees and RPM."""
-    def __init__(self, trial=False):
-        self.running = trial
-        self.started = self.cool_since = self.coasting = None
-        self.deadlines = {}
-        self.floor = 0
-        self.reason = ''
-
-    def update(self, temp, rpm, now):
-        rotating = 400 <= rpm <= 12000
-        # A slowing rotor after release is not a fresh fan start.
-        if self.coasting is not None:
-            if rpm == 0 or rpm >= self.coasting + 300:
-                self.coasting = None
-            else:
-                self.coasting = min(rpm, self.coasting)
-        if temp > CPU_T[0] or (rotating and self.coasting is None):
-            self.running = True
-            self.coasting = None
-        if not self.running:
-            self.reason = 'Fan stop allowed'
-            return 0
-
-        if rotating and self.started is None:
-            self.started = now
-        if temp >= COOL_BELOW:
-            self.cool_since = None
-        elif self.cool_since is None:
-            self.cool_since = now
-
-        # Each higher step has its own continuous time below its breakpoint.
+    """Start at a known running request before using the measured idle setting."""
+    def __init__(self):
         self.floor = CPU[1]
-        for threshold, speed in zip(CPU_T[1:], CPU[2:]):
+        self.reason = 'Starting CPU fan'
+        self.spin_since = None
+        self.last_sample = None
+        self.confirmed = False
+        self.deadlines = {}
+        self.idle_since = None
+        self.window = []
+        self.proven = False
+
+    def observe(self, sample, now, elapsed):
+        """Check readings against the request in force before this sample."""
+        rpm = sample['cr']
+        if self.last_sample is not None and now - self.last_sample > 3:
+            return 'Quiet readings interrupted.'
+        self.last_sample = now
+        if not self.confirmed:
+            if 1600 <= rpm <= 6500:
+                if self.spin_since is None:
+                    self.spin_since = now
+                self.confirmed = now - self.spin_since >= 3
+            else:
+                self.spin_since = None
+            if not self.confirmed and elapsed >= 8:
+                return 'CPU startup rotation missing or unconfirmed.'
+        if self.confirmed and not 1400 <= rpm <= 6500:
+            return f'Quiet stopped · unexpected CPU speed {rpm} RPM.'
+
+        if self.floor != QUIET_IDLE or sample['cpu'] > CPU_T[0]:
+            self.window.clear()
+            self.idle_since = None
+        elif self.idle_since is None:
+            self.idle_since = now
+        elif now - self.idle_since >= 10:
+            if not self.window or now - self.window[-1][0] >= 0.75:
+                self.window.append((now, rpm))
+            self.window = self.window[-20:]
+            if len(self.window) >= 12 and now - self.window[0][0] >= 12:
+                values = [value for _, value in self.window]
+                median = statistics.median(values)
+                self.proven = median <= 2200 and max(values) - min(values) <= median * 0.15
+        return ''
+
+    def update(self, temp, now):
+        self.floor = QUIET_IDLE if self.confirmed else CPU[1]
+        for threshold, speed in zip(CPU_T, CPU[1:]):
             if temp > threshold:
                 self.deadlines[speed] = None
             elif speed in self.deadlines:
@@ -95,28 +141,19 @@ class QuietPolicy:
                 if now >= self.deadlines[speed]:
                     del self.deadlines[speed]
             if speed in self.deadlines:
-                self.floor = speed
+                self.floor = max(self.floor, speed)
 
-        if not rotating:
-            self.reason = 'Waiting for CPU rotation'
-        elif self.floor > CPU[1]:
-            end = self.deadlines[self.floor]
-            self.reason = 'Cooling' if end is None else f'Step held for {math.ceil(end-now)} s more'
-        elif now < self.started + MIN_RUN:
-            self.reason = f'Minimum run · {math.ceil(self.started+MIN_RUN-now)} s left'
-        elif self.cool_since is None:
-            self.reason = f'Waiting for CPU below {COOL_BELOW} °C'
-        elif now < self.cool_since + COOL_TIME:
-            self.reason = f'Cool-down · {math.ceil(self.cool_since+COOL_TIME-now)} s left'
+        if not self.confirmed:
+            self.reason = 'Confirming rotation'
+        elif self.floor == QUIET_IDLE:
+            self.reason = 'Continuous idle'
         else:
-            self.running = False
-            self.started = self.cool_since = None
-            self.coasting = rpm if rpm else None
-            self.floor = 0
-            self.reason = 'Fan stop allowed'
+            end = self.deadlines.get(self.floor)
+            self.reason = 'Cooling' if end is None else f'Step held for {math.ceil(end-now)} s more'
         return self.floor
 
-# Only the supervised calibration can request intermediate idle speeds.
+
+# Calibration alone may step below the Quiet idle request.
 # A successful run measures sustained rotation, never cold-start ability.
 CAL_STEPS = (40, 37, 34, 31, 28, 25)
 CAL_STEP_SECONDS = 20
@@ -139,8 +176,9 @@ class Calibration:
         """Return a reason to end, or an empty string to continue."""
         age=now-self.step_start
         rpm=s['cr']
-        if not (10<=s['cpu']<50 and 10<=s['gpu']<50):
-            return 'Idle temperature limit reached or invalid reading.'
+        fault=temperature_fault(s,calibration=True)
+        if fault:
+            return fault
         if now-self.last>3 or now-self.started>=135:
             return 'Calibration timed out or readings were interrupted.'
         self.last=now
@@ -202,9 +240,21 @@ class Hardware:
         self.marker=STATE/'restore.json'
 
     def get(self,addr,n=1):
-        data=os.pread(self.fd,n,addr)
-        check(len(data)==n,'Incomplete controller read.')
-        return data
+        # Bound retries to reads. Never replay a command or a failed write.
+        for attempt in range(3):
+            try:
+                data = os.pread(self.fd, n, addr)
+                if len(data) != n:
+                    raise OSError(errno.EIO, 'Incomplete controller read.')
+                return data
+            except OSError as error:
+                if attempt == 2 or error.errno not in (errno.EIO, errno.EAGAIN, errno.EINTR, errno.ETIMEDOUT):
+                    raise
+                time.sleep(0.02)
+
+    def verify_gate(self):
+        check(PARAM.read_text().strip() == 'N',
+              'EC writes are enabled. Stop other EC tools and check write_support before recovery.')
 
     def saved(self):
         if self.marker.exists():
@@ -231,7 +281,7 @@ class Hardware:
         check(addr in ALLOW,'Address denied.')
         # Temporarily open the kernel write gate for this single byte.
         # An existing read-only debugfs node requires root DAC override.
-        check(PARAM.read_text().strip()=='N','ec_sys writes already enabled elsewhere. Stop other EC tools.')
+        self.verify_gate()
         try:
             PARAM.write_text('1')
             fd=os.open(DEVICE,os.O_WRONLY)
@@ -290,6 +340,7 @@ class Controller:
         data=self.io.saved()
         self.active=self.quiet=None
         self.pending=data is not None
+        self.io.verify_gate()
         if not data:
             check(not self.changed,'Lost recovery record. Check cooling.')
             self.notice='No DragonBreath changes to restore.'
@@ -309,21 +360,22 @@ class Controller:
                           'Invalid calibration recovery sequence.')
                 else:
                     check(data['speed']==CAL_STEPS[0],'Invalid calibration baseline.')
+            elif 'previous_cpu' in data:
+                check(data['kind'] in ('test','apply') and tuple(data['gpu'])==GPU,
+                      'Unexpected Quiet recovery record.')
+                intended=(quiet_record(data['cpu']),GPU)
+                previous=(quiet_record(data['previous_cpu']),GPU)
             else:
                 intended=curves(data['cpu'],data['gpu'])
             check(self.val(MODE) in (AUTO,ADV),'Unexpected fan mode. External changes detected.')
             self.setbyte(MODE,AUTO)
             check(self.val(MODE)==AUTO,'Automatic mode not confirmed.')
-            if 'previous_cpu' in data and data['kind']!='calibrate':
-                previous=curves(data['previous_cpu'],GPU)
-                for table in (previous,intended):
-                    check(table[1]==GPU and table[0][0] in CPU and table[0]==quiet_curve(table[0][0]),
-                          'Unknown Quiet recovery table.')
             for row,a,b,c in zip(self.tables(),(CPU,GPU),intended,previous):
                 check(all(x in (y,z,w) for x,y,z,w in zip(row,a,b,c)),
                       'Automatic selected. External curve change detected. Check settings.')
             self.program((CPU,GPU))
             check(self.tables()==(CPU,GPU) and self.val(MODE)==AUTO,'Restore verification failed.')
+        self.io.verify_gate()
         self.io.save(None)
         self.changed=self.pending=False
         self.notice='Original settings restored and verified.'
@@ -335,6 +387,7 @@ class Controller:
         check(self.tables()==(CPU,GPU) and s['mode']==AUTO and not s['boost'],
               'Start in Automatic with original curves and Cooler Boost off.')
         check(10<=s['cpu']<70 and 10<=s['gpu']<65,'Start while both chips are cool and reporting valid temperatures.')
+        self.io.verify_gate()
         action=cmd['op']
         policy=cmd.get('policy','fixed')
         check(policy in ('quiet','fixed'),'Unknown profile policy.')
@@ -347,16 +400,20 @@ class Controller:
             check(policy=='fixed','Boost cannot use Quiet.')
             seq=(CPU,GPU)
         else:
-            seq=curves(cmd['cpu'],cmd['gpu'])
-            check(policy!='quiet' or seq==(CPU,GPU),'Quiet requires the original tables.')
+            if policy=='quiet':
+                check(quiet_record(cmd['cpu'])==QUIET_CPU and curves(CPU,cmd['gpu'])[1]==GPU,
+                      'Quiet requires its built-in CPU and GPU settings.')
+                seq=(QUIET_CPU,GPU)
+            else:
+                seq=curves(cmd['cpu'],cmd['gpu'])
             if action=='apply':
                 check(seq==self.approved and policy==self.approved_policy,'Test this exact profile first.')
             else:
                 self.approved=self.approved_policy=None
-        quiet=QuietPolicy(trial=action=='test') if policy=='quiet' else None
+        quiet=QuietPolicy() if policy=='quiet' else None
         effective=seq
         if quiet:
-            effective=(quiet_curve(quiet.update(s['cpu'],s['cr'],self.now())),GPU)
+            effective=(quiet_curve(quiet.update(s['cpu'],self.now())),GPU)
         self.calibration=None
         if action=='calibrate':
             self.io.save(dict(kind=action,speed=CAL_STEPS[0]))
@@ -372,6 +429,7 @@ class Controller:
                 check(self.tables()==effective,'Curve readback failed.')
                 self.setbyte(MODE,ADV)
             self.active=action
+            self.trial_hot=False
             self.seq=seq
             self.effective=effective
             self.quiet=quiet
@@ -387,7 +445,7 @@ class Controller:
             raise
 
     def adjust_quiet(self,s,now):
-        target=quiet_curve(self.quiet.update(s['cpu'],s['cr'],now))
+        target=quiet_curve(self.quiet.update(s['cpu'],now))
         old=self.effective[0]
         if target==old:
             return
@@ -397,6 +455,17 @@ class Controller:
         # Persist both sides before changing the first byte. A loss of power
         # can leave either value at any modified step, including during restore.
         self.io.save(dict(kind=self.active,previous_cpu=old,cpu=target,gpu=GPU))
+        if target[0]==QUIET_IDLE:
+            readings=self.readings()
+            check(self.quiet.confirmed and 1400<=readings['cr']<=6500
+                  and not temperature_fault(readings) and self.now()-now<=3,
+                  'Quiet rotation or telemetry changed before the idle step.')
+            if readings['cpu']>CPU_T[0]:
+                # A warm sample arrived during the marker write. Keep the higher
+                # table and restart its delay on the next poll.
+                self.quiet.update(readings['cpu'],self.now())
+                self.quiet.floor=old[0]
+                return
         order=range(len(CPU))
         if target[0]>old[0]:
             order=reversed(order)
@@ -464,19 +533,28 @@ class Controller:
                 cause='Fan mode changed externally.'
             elif self.tables()!=self.effective:
                 cause='Fan curve changed externally.'
-            if not (10<=s['cpu']<80 and 10<=s['gpu']<75):
-                cause='Temperature guard triggered.'
+            # Valid heat must not clear Boost or discard higher fan requests.
+            # Normal time limits, invalid telemetry and control faults still win.
+            cause=temperature_fault(s) or cause
+            if heat_warning(s) and action=='test':
+                self.trial_hot=True
             for i,(temp,rpm,threshold) in enumerate(((s['cpu'],s['cr'],50),(s['gpu'],s['gr'],55))):
                 expected=action=='boost' or self.effective[i][0] or temp>threshold
                 if not expected or 400<=rpm<=12000:
                     self.last[i]=now
                 elif now-self.last[i]>=8 or done:
                     cause='Expected fan speed missing or implausible.'
+            if self.quiet and not cause:
+                cause=self.quiet.observe(s,now,elapsed)
+                if done and not cause and not self.quiet.proven:
+                    cause='Quiet could not verify stable 31% idle rotation. Trial not approved.'
             if cause or done:
                 self.restore()
                 if cause:
                     self.approved=self.approved_policy=None
                     self.notice=cause+' '+self.notice
+                elif action=='test' and self.trial_hot:
+                    self.notice='Trial reached high temperatures. Automatic restored. Retest at idle.'
                 elif action=='test':
                     self.approved=self.seq
                     self.approved_policy=self.policy
@@ -493,6 +571,7 @@ class Controller:
             s['calibration']=self.calibration.status(now,self.active=='calibrate')
         if self.quiet:
             s.update(quiet_floor=self.quiet.floor,quiet_reason=self.quiet.reason)
+        s['warning']=heat_warning(s) if self.active and not temperature_fault(s) else ''
         s.update(active=self.active or '',remaining=max(0,math.ceil(limit-elapsed)) if limit and self.active else 0,
                  pending=self.pending,notice=self.notice,approved=self.approved,approved_policy=self.approved_policy,
                  original=self.tables()==(CPU,GPU) if not self.active else False)

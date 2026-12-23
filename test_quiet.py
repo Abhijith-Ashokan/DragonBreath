@@ -7,64 +7,28 @@ from demo import Dummy
 
 
 def quiet(op='test'):
-    return dict(op=op,policy='quiet',cpu=c.CPU,gpu=c.GPU)
+    return dict(op=op,policy='quiet',cpu=c.QUIET_CPU,gpu=c.GPU)
 
 
 class Timing(unittest.TestCase):
-    def setUp(self):
-        self.q=c.QuietPolicy()
-        self.step=self.q.update
-
-    def test_idle_deadband(self):
-        for t in (40,43,47,50):
-            self.assertEqual(self.step(t,0,t),0)
-        self.assertEqual(self.step(51,0,51),40)
-        self.assertEqual(self.step(49,2366,52),40)
-        self.assertEqual(self.step(43,2366,200),40)
-        self.assertEqual(self.step(42,2366,201),40)
-        self.assertEqual(self.step(42,2366,261),0)
-
-    def test_detect_low_temperature_start_and_coast(self):
-        self.assertEqual(self.step(40,2366,0),40)
-        self.assertEqual(self.step(40,2366,119.99),40)
-        self.assertEqual(self.step(40,2366,120),0)
-        for t,r in enumerate([2390,2287,2100,1800,1498,0],121):
-            self.assertEqual(self.step(39,r,t),0)
-        self.assertEqual(self.step(40,2366,127),40)
-
-    def test_reacceleration_before_stop(self):
-        for t,r in [(0,2366),(120,2366),(121,1600)]:
-            self.step(40,r,t)
-        self.assertEqual(self.step(40,2150,122),40)
-
-    def test_heat_overrides_coast(self):
-        self.step(40,2366,0)
-        self.step(40,2366,120)
-        self.assertEqual(self.step(65,1800,121),54)
-
-    def test_cool_interval_restarts(self):
-        for t,temp in [(0,40),(100,43),(101,42),(160,42),(161,44),(165,39),(224,40)]:
-            self.assertEqual(self.step(temp,2300,t),40)
-        self.assertEqual(self.step(40,2300,225),0)
-
-    def test_run_clock_waits_for_rotation(self):
-        self.step(52,0,0)
-        self.step(40,2000,5)
-        self.assertEqual(self.step(40,2000,124),40)
-        self.assertEqual(self.step(40,2000,125),0)
-
     def test_each_step_falls_only_after_30_seconds(self):
+        q=c.QuietPolicy()
+        q.confirmed=True
         for t,temp,floor in [(0,58,47),(1,65,54),(2,60,54),(15,65,54),
                              (16,64,54),(30,58,54),(40,57,54),(45,57,54),
-                             (46,57,47),(69,57,47),(70,57,40),(71,79,68)]:
-            self.assertEqual(self.step(temp,2400,t),floor,(t,temp))
+                             (46,57,47),(69,57,47),(70,57,40),(71,50,40),
+                             (100,49,40),(101,50,31),(102,79,68)]:
+            self.assertEqual(q.update(temp,t),floor,(t,temp))
 
     def test_all_overlays_valid(self):
-        for v in c.CPU:
+        for v in (*c.CPU,31):
             row=c.quiet_curve(v)
-            self.assertEqual(c.curves(row,c.GPU),(row,c.GPU))
+            self.assertEqual(c.quiet_record(row),row)
             self.assertEqual(row[0],v)
             self.assertTrue(all(b>=a for a,b in zip(c.CPU,row)))
+        for v in (30,32,31.0,True):
+            with self.assertRaises(ValueError):
+                c.quiet_record((v,)+c.CPU[1:])
 
 
 class QuietController(unittest.TestCase):
@@ -86,36 +50,144 @@ class QuietController(unittest.TestCase):
         self.assertFalse(any(0x8a<=a<=0x90 for a,v in self.io.log))
 
     def trial(self):
-        s=self.x.request(quiet(),True)
-        self.assertEqual(s['remaining'],180)
-        self.assertEqual(s['quiet_floor'],40)
-        self.assertEqual(self.sample(1)['quiet_floor'],40)
-        self.assertEqual(self.sample(120)['quiet_floor'],40)
-        self.assertEqual(self.sample(121)['quiet_floor'],0)
-        self.assertEqual(self.sample(179,rpm=0)['active'],'test')
-        result=self.sample(180,rpm=0)
+        state=self.x.request(quiet(),True)
+        self.assertEqual(state['remaining'],90)
+        self.assertEqual(state['quiet_floor'],40)
+        for t in range(1,90):
+            state=self.sample(t,40,2366 if t<=4 else 1859)
+            self.assertEqual(state['quiet_floor'],40 if t<4 else 31)
+        result=self.sample(90,rpm=1859)
         self.original()
         self.assertEqual(result['approved_policy'],'quiet')
         self.assertNotIn('quiet_floor',result)
 
     def test_trial_and_apply(self):
         self.trial()
-        self.assertEqual(self.x.request(quiet('apply'),True)['quiet_floor'],0)
-        self.assertEqual(self.sample(182)['quiet_floor'],40)
-        self.assertEqual(self.sample(183,61)['quiet_floor'],47)
-        self.assertEqual(self.sample(184)['quiet_floor'],47)
-        self.assertEqual(self.sample(214)['quiet_floor'],40)
+        self.assertEqual(self.x.request(quiet('apply'),True)['quiet_floor'],40)
+        for t in range(91,94):
+            s=self.sample(t)
+        self.assertEqual(s['quiet_floor'],31)
+        saved=self.io.log[:]
+        for t in range(94,3700):
+            s=self.sample(t,36+t%15,1859)
+            self.assertEqual(s['quiet_floor'],31)
+        self.assertEqual(self.io.log,saved)
+        self.assertEqual(self.sample(3700,51)['quiet_floor'],40)
+        self.assertEqual(self.sample(3701,61)['quiet_floor'],47)
+        for t in range(3702,3732):
+            self.assertEqual(self.sample(t)['quiet_floor'],47)
+        self.assertEqual(self.sample(3732)['quiet_floor'],31)
         self.x.restore()
         self.original()
 
     def test_policy_identity(self):
         self.trial()
+        for policy in ('fixed','quiet'):
+            with self.assertRaises(ValueError):
+                self.x.start(dict(quiet('apply'),cpu=c.CPU,policy=policy))
         with self.assertRaises(ValueError):
             self.x.start(dict(quiet('apply'),policy='fixed'))
-        self.x.start(dict(quiet(),policy='fixed'))
-        self.sample(210,rpm=0)
+        self.x.start(dict(quiet(),policy='fixed',cpu=c.CPU))
+        self.sample(120,rpm=0)
         with self.assertRaises(ValueError):
             self.x.start(quiet('apply'))
+        self.original()
+
+    def test_startup_needs_sustained_rotation(self):
+        self.x.request(quiet(),True)
+        for t,r in enumerate([2000,1990,0,1800,1900,1900],1):
+            self.assertEqual(self.sample(t,rpm=r)['quiet_floor'],40)
+        self.assertEqual(self.sample(7,rpm=1890)['quiet_floor'],31)
+        self.x.restore()
+        self.original()
+
+    def test_stalled_start(self):
+        self.x.request(quiet(),True)
+        for t in range(1,9):
+            state=self.sample(t,rpm=0)
+        self.assertIn('missing',state['notice'])
+        self.assertNotIn((0x72,31),self.io.log)
+        self.original()
+
+    def test_no_retry_after_stall_or_low_rotation(self):
+        for rpm in (0,1390,7000):
+            self.setUp()
+            self.x.request(quiet(),True)
+            for t in range(1,6):
+                self.sample(t)
+            state=self.sample(6,rpm=rpm)
+            self.assertIn('unexpected CPU speed',state['notice'])
+            self.assertIsNone(self.x.approved)
+            self.assertEqual(self.io.log.count((0x72,40)),1)
+            self.original()
+
+    def test_firmware_ignores_request(self):
+        self.x.request(quiet(),True)
+        for t in range(1,91):
+            state=self.sample(t,rpm=2400)
+        self.assertIn('could not verify',state['notice'])
+        self.assertIsNone(self.x.approved)
+        self.original()
+
+    def test_unstable_speed_not_approved(self):
+        self.x.request(quiet(),True)
+        for t in range(1,91):
+            self.sample(t,rpm=1700 if t%2 else 2150)
+        self.assertIsNone(self.x.approved)
+        self.original()
+
+    def test_late_instability_invalidates_earlier_window(self):
+        self.x.request(quiet(),True)
+        for t in range(1,91):
+            self.sample(t,rpm=1859 if t<75 else 2400)
+        self.assertIsNone(self.x.approved)
+        self.original()
+
+    def test_hot_steps_still_operate(self):
+        self.x.request(quiet(),True)
+        for t,temp,request in [(1,79,68),(2,80,68),(3,85,68),(4,86,75)]:
+            s=self.sample(t,temp)
+            self.assertEqual(s['quiet_floor'],request)
+            self.assertEqual(bool(s['warning']),temp>=80)
+        self.x.restore()
+        self.original()
+
+    def test_gap_cannot_grant_approval(self):
+        self.x.request(quiet(),True)
+        self.assertIn('interrupted',self.sample(90,rpm=1859)['notice'])
+        self.assertIsNone(self.x.approved)
+        self.original()
+
+    def test_legacy_recovery(self):
+        self.io.mem[c.MODE]=c.ADV
+        self.io.mem[0x72]=40
+        self.io.save(dict(kind='apply',cpu=c.CPU,previous_cpu=c.quiet_curve(40),gpu=c.GPU))
+        self.x=c.Controller(self.io)
+        self.x.restore()
+        self.original()
+
+    def test_recover_31_after_interrupt(self):
+        self.x.request(quiet(),True)
+        for t in range(1,6):
+            self.sample(t)
+        self.assertEqual(self.io.mem[0x72],31)
+        self.x=c.Controller(self.io)
+        self.assertTrue(self.x.pending)
+        self.x.restore()
+        self.original()
+
+    def test_warm_sample_while_preparing_idle(self):
+        self.x.request(quiet(),True)
+        for t in range(1,4):
+            self.sample(t)
+        save=self.io.save
+        def warm(record):
+            save(record)
+            self.io.mem[0x68]=54
+        with patch.object(self.io,'save',warm):
+            self.sample(4)
+        self.assertNotIn((0x72,31),self.io.log)
+        self.x.restore()
         self.original()
 
     def test_reject_modified_tables_and_unknown_policy(self):
@@ -135,35 +207,12 @@ class QuietController(unittest.TestCase):
             self.sample(i,40)
         self.assertEqual(log,self.io.log)
         self.sample(32)
-        self.assertEqual(self.io.log[-4:],[(0x72,40),(0x73,40),(0x74,47),(0x75,54)])
+        self.assertEqual(self.io.log[-4:],[(0x72,31),(0x73,40),(0x74,47),(0x75,54)])
         self.x.restore()
         self.original()
 
-    def test_stalled_fan(self):
-        self.x.start(quiet())
-        self.assertIn('missing',self.sample(8,rpm=0)['notice'])
-        self.assertIsNone(self.x.approved)
-        self.original()
-
-    def test_stall_cannot_be_masked_by_stop_timer(self):
-        self.x.start(quiet())
-        self.sample(1)
-        self.sample(119)
-        self.assertEqual(self.sample(121,rpm=0)['quiet_floor'],40)
-        self.assertIn('missing',self.sample(127,rpm=0)['notice'])
-        self.original()
-
-    def test_unconfirmed_start_at_end(self):
-        self.x.start(quiet())
-        self.sample(1)
-        self.sample(121)
-        self.sample(179,51,0)
-        self.assertIn('missing',self.sample(180,51,0)['notice'])
-        self.assertIsNone(self.x.approved)
-        self.original()
-
     def test_hot_or_external_mode(self):
-        for addr,value in [(0x68,80),(0x80,75),(0x80,0),(c.MODE,c.AUTO)]:
+        for addr,value in [(0x68,255),(0x80,255),(0x80,0),(c.MODE,c.AUTO)]:
             self.x.start(quiet())
             self.sample(1,72)
             self.io.mem[addr]=value
@@ -188,7 +237,8 @@ class QuietController(unittest.TestCase):
                 self.x.start(quiet())
                 if falling:
                     self.sample(1,72)
-                    self.sample(2)
+                    for t in range(2,32):
+                        self.sample(t)
                 normal=self.io.put
                 count=len(self.io.log)
                 def interrupted(a,v):
@@ -196,7 +246,7 @@ class QuietController(unittest.TestCase):
                     if len(self.io.log)-count==position:
                         raise SystemExit
                 with patch.object(self.io,'put',interrupted), self.assertRaises(SystemExit):
-                    self.sample(32,40 if falling else 72)
+                    self.sample(32 if falling else 1,40 if falling else 72)
                 self.x=c.Controller(self.io)
                 self.assertTrue(self.x.pending)
                 self.x.restore()

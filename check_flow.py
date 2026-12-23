@@ -44,7 +44,8 @@ if '--quiet' in sys.argv:
     wait(lambda:a.sample.get('quiet_floor')==47,20)
     assert a.display_row(0)[:3]==(47,47,47)
     wait(lambda:a.sample.get('quiet_floor')==40,45)
-    wait(lambda:a.sample.get('quiet_floor')==0,95)
+    wait(lambda:a.sample.get('quiet_floor')==31,20)
+    assert a.display_row(0)[0]==31
     wait(lambda:a.sample['approved'],70)
     assert a.sample['approved_policy']=='quiet' and a.sample['original']
     a.command('apply')

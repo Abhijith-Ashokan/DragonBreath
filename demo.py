@@ -19,6 +19,8 @@ class Dummy:
     def put(self,a,v):
         self.log.append((a,v))
         self.mem[a]=v
+    def verify_gate(self):
+        pass
     def saved(self):
         return self.record
     def save(self,data):

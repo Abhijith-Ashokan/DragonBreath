@@ -96,7 +96,7 @@ class Safety(unittest.TestCase):
             self.x.start(cmd())
         self.io.mem[0x68]=41
         self.x.start(cmd())
-        self.io.mem[0x80]=75
+        self.io.mem[0x80]=255
         self.assertIn('Temperature',self.x.tick()['notice'])
         self.verify()
 

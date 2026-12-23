@@ -139,7 +139,7 @@ class CloseTests(unittest.TestCase):
         a.scales=[(MagicMock(),MagicMock(),MagicMock()) for _ in range(7)]
         a.sync()
         self.assertEqual(a.policy(),'quiet')
-        a.trial.set_label.assert_called_with('Test 3 min')
+        a.trial.set_label.assert_called_with('Test 90 s')
         a.control=True
         a.sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,boost=False,
                       cpu=40,gpu=37,approved=a.values,approved_policy='fixed')
@@ -151,7 +151,7 @@ class CloseTests(unittest.TestCase):
         a.sample.update(active='test',quiet_floor=47)
         a.sync()
         a.scales[0][2].set_text.assert_called_with('47%')
-        self.assertEqual(a.values[0][0],0)
+        self.assertEqual(a.values[0][0],31)
         self.assertEqual(a.display_row(1),list(gui.core.GPU))
         a.sample=None
         a.preset('Steady')
@@ -192,7 +192,7 @@ class CloseTests(unittest.TestCase):
         a.sample['cpu']=40
         a.refresh()
         a.calibrate.set_sensitive.assert_called_with(True)
-        self.assertIn('Test 3 min',a.hint.set_text.call_args.args[0])
+        self.assertIn('Test 90 s',a.hint.set_text.call_args.args[0])
         a.preset('Steady')
         self.assertIn('Test 30 s',a.hint.set_text.call_args.args[0])
         cal=dict(rows=[],speed=40,phase='Settling',remaining=20)
@@ -222,12 +222,12 @@ class CloseTests(unittest.TestCase):
         a.sync=MagicMock()
         a.command=MagicMock()
         g=MagicMock()
-        a.begin_drag(g,*point_xy(760,142,0,0))
+        a.begin_drag(g,*point_xy(760,142,0,31))
         a.move_drag(g,420,-35)
         self.assertEqual(a.values[0][:2],[40,40])
         a.cancel_drag()
-        self.assertEqual(a.values[0],list(gui.core.CPU))
-        a.begin_drag(g,*point_xy(760,142,0,0))
+        self.assertEqual(a.values[0],list(gui.core.QUIET_CPU))
+        a.begin_drag(g,*point_xy(760,142,0,31))
         a.end_drag(g,0,-35)
         self.assertEqual(a.values[0][:2],[40,40])
         self.assertEqual(a.values[1],list(gui.core.GPU))

@@ -23,30 +23,28 @@ The helper requests **40 → 37 → 34 → 31 → 28 → 25%** in order. Each st
 
 Both chip temperatures must remain valid and below 50 °C. The helper allows up to six seconds for initial rotation. Once spinning, a CPU reading outside 1,200–6,000 RPM or a drop greater than 30% from the previous median ends calibration. A baseline below 1,800 RPM, a measured range wider than 10% of the median, or a median increase greater than 10% also stops progression. The time limit is 135 seconds and a gap over three seconds between samples aborts the test when polling resumes. The helper also attempts to restore Automatic on lost communication or changed settings. These are conservative application checks, not manufacturer specifications.
 
-**Apply until close** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request in the editor. Calibration clears previous trial approval. Select your profile and let **Test 3 min** (Quiet) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
+**Apply until close** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request for fixed CPU curves. Calibration clears previous trial approval. Select your profile and let **Test 90 s** (Quiet) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
 
 ## Adaptive Quiet
 
-Use **Quiet** for longer runs separated by periods of silence. Use **Steady** if a continuous 40% idle request sounds better to you. Actual fan speed and the decision to stop still depend on the laptop.
+Use **Quiet** for continuous CPU airflow at idle. Steady retains the higher 40% idle request. Both use the original GPU curve. The previous Quiet policy allowed the fan to stop, which could lead to repeated starts during light work.
 
-1. Try `dragonbreath --demo` first. Choose **Quiet → Test 3 min**. The simulation includes a brief rise above 57 °C followed by a cool interval. Watch the requested CPU minimum and the RPM trace separately.
-2. For a live trial, follow the precautions above and select **Quiet → Test 3 min**. Stay at idle. The trial deliberately requests at least 40% to exercise the hold. After rotation is detected, expect a minimum of two minutes at that request or higher. At a sustained 40 °C you should then see **Fan stop allowed**. A 0% minimum lets the controller decide whether to stop. If rotation looks wrong or cooling is inadequate, choose **Restore original** immediately.
-3. At three minutes the trial ends even if a hold is still running. Check for **Automatic** and the restored settings before considering **Apply until close**. An applied session can begin with the fan stopped. Closing to the tray ends manual control.
+1. Try `dragonbreath --demo` first. Choose **Quiet → Test 90 s**. The simulation includes a brief rise above 57 °C followed by a cool interval.
+2. Follow the first live session precautions. Choose **Quiet → Test 90 s** at idle. Watch actual RPM separately from the graph of requested percentages. Stop with **Restore original** if cooling seems inadequate, the fan clicks, or it repeatedly starts and stops.
+3. At 90 seconds, check for **Automatic** and verified restoration. If the trial passed and the fan sounded steady, choose **Apply until close** with the same settings. The fan can change speed briefly at this transition. Keep DragonBreath open and attended. Closing to the tray ends manual control.
 
 | Observed condition | CPU request during Quiet |
 |---|---|
-| Idle and stopped at 50 °C or lower | Keep the original curve |
-| CPU above 50 °C or a fresh fan start at any temperature | Request at least 40% |
-| Already running at 43–50 °C | Maintain at least 40% |
-| Temperature rises into a higher step | Allow the higher speed immediately |
-| Temperature returns to or below a higher step’s breakpoint | Hold that step for 30 continuous seconds before lowering it |
-| Two minutes since rotation began and the last 60 seconds were below 43 °C | Allow fan stop |
+| Starting a test or applied session | At least 40% until rotation is confirmed for three seconds |
+| CPU at or below 50 °C after startup and any holds | 31% continuously |
+| CPU rises above 50 °C | At least 40%, then the higher stored steps as temperature rises |
+| CPU returns to or below a breakpoint | Keep that step for 30 continuous seconds before lowering it |
 
-The two stop timers run together. A sample at 43 °C or above restarts the cool interval. After release, slowing RPM readings are treated as coast-down. A rise of at least 300 RPM from the coast-down minimum, rotation after zero, or a temperature above 50 °C starts another hold. This heuristic may miss subtle changes in rotation. Readings are sampled about once per second.
+The 31% setting is a request. The helper confirms 1,600–6,500 RPM for three seconds during startup and gives up if rotation remains unconfirmed at eight seconds. After startup, RPM outside 1,400–6,500 or a polling gap over three seconds triggers a restoration attempt. The app does not repeatedly restart a stalling fan.
 
-Quiet raises only the lower CPU speed entries while a hold is active. It never lowers a point below the stored curve. The helper checks the active tables and records the previous and requested curves before each transition for recovery. A steady request causes no repeated writes. The GPU table and temperature breakpoints stay unchanged. Higher speeds may still be requested by the firmware. A safety cutoff, restore, trial end or disconnect takes priority over all timers.
+To approve a trial, the app needs a measured low-speed interval. After ten seconds settling at the 31% request, the helper checks a rolling window of up to 20 readings. It needs at least 12 readings covering at least 12 seconds with median at most 2,200 RPM and a range no wider than 15% of the median. An incomplete or unstable trial can leave Apply disabled. These application checks cannot establish long-term reliability.
 
-Editing either curve or loading a saved pair selects fixed timing and a 30-second trial. Saved profiles store the two base curves only. Choose the built-in **Quiet** preset to re-enable adaptive timing. A fixed trial cannot authorize adaptive control or vice versa.
+A steady request causes no repeated writes. The helper records the previous and requested curves before each transition. The GPU table and temperature breakpoints stay unchanged. Firmware may override a request. Editing a curve or loading a saved pair switches to fixed curves and a 30-second trial. Editing another point in Quiet returns the idle point to 40%. Only the built-in Quiet preset can hold 31% during applied control.
 
 ## Curves and limits
 
@@ -54,11 +52,11 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 
 | Preset | CPU requests in % | GPU requests in % |
 |---|---|---|
-| Quiet (base) | 0, 40, 47, 54, 61, 68, 75 | 0, 53, 59, 65, 71, 77, 83 |
+| Quiet (running) | 31, 40, 47, 54, 61, 68, 75 | 0, 53, 59, 65, 71, 77, 83 |
 | Steady | 40, 40, 47, 54, 61, 68, 75 | 0, 53, 59, 65, 71, 77, 83 |
 | Performance | 42, 49, 56, 65, 75, 86, 100 | 53, 57, 65, 72, 80, 90, 100 |
 
-**Quiet** starts with the stored curves and applies the CPU timing rules above in Advanced mode. **Restore original** returns to the original Automatic policy. The two can behave differently. CPU breakpoints are 50, 57, 64, 71, 78 and 85 °C. GPU breakpoints are 55, 60, 65, 70, 75 and 80 °C.
+**Quiet** applies the CPU timing rules above in Advanced mode. **Restore original** returns to the original Automatic policy. The two can behave differently. CPU breakpoints are 50, 57, 64, 71, 78 and 85 °C. GPU breakpoints are 55, 60, 65, 70, 75 and 80 °C.
 
 **Cooler Boost** is a separate, confirmed 60-second test. Stop it early with **Stop boost**. The app preserves other bits at that address. The physical button remains the preferred option when available.
 
@@ -66,7 +64,9 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 
 - The product, board, exact firmware and temperature tables must match. Writes start only from the two original curves in Automatic, with boost off, plausible temperatures, CPU below 70 °C and GPU below 65 °C. A sleeping GPU may report an invalid temperature and block control.
 - The kernel write gate must start disabled. The helper opens it briefly around individual changes, checks readback and attempts to turn it off immediately. It never writes temperature breakpoints or battery settings. Do not enable kernel write support yourself. If kernel policy blocks the operation, keep monitoring only.
-- It attempts restoration on close, pipe loss, a missed heartbeat of about four seconds, an unexpected fan mode, invalid sensors, CPU at 80 °C, GPU at 75 °C or about eight seconds without a plausible RPM when rotation is expected. These are application cutoffs. The helper requests Automatic before reaching the upper steps under high load. Keep firmware protections enabled.
+- At 80 °C CPU or 75 °C GPU, valid readings trigger a high-temperature warning. Reduce load and check actual RPM. Heat alone no longer ends an active curve or clears Boost. Time limits, explicit stops, faults and recovery still take priority. A hot trial cannot authorize Apply. Calibration remains restricted to idle temperatures.
+- The helper attempts restoration on close, pipe loss, a missed heartbeat, unexpected settings, invalid temperatures or missing expected rotation. The 10–110 °C sensor plausibility range is solely for rejecting bad readings. It does not define safe operating temperatures. Keep firmware protections enabled.
+- Transient controller reads can be retried twice. The helper checks that the kernel write gate is closed before reporting recovery and clearing its record. If the gate is open, it refuses to overwrite an unknown session. Stop other controller tools and resolve the gate state before retrying recovery.
 - Deliberate trial, boost and apply actions are distinct. There is no guarantee of restoration after a hard crash, power loss, sleep, kernel fault, forced process termination or EC refusal. The controller may ignore requested speeds. Do not leave an experimental curve running unattended.
 
 ## Desktop and storage
