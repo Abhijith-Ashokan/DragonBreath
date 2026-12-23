@@ -271,7 +271,19 @@ def serve(c,control):
                 check(clock()-last<=5,'GUI timed out.')
                 last=clock()
                 try:
-                    result=c.request(json.loads(raw),control)
+                    cmd=json.loads(raw)
+                    if cmd['op']=='monitor':
+                        # One-way privilege reduction. Only undo this session's changes.
+                        if c.changed:
+                            c.restore()
+                        check(not c.pending, 'Resolve the interrupted session before hiding.')
+                        control=False
+                        c.approved=None
+                        c.notice=''
+                        result=c.tick()
+                        result['monitor_ready']=True
+                    else:
+                        result=c.request(cmd,control)
                 except (ValueError,TypeError,KeyError) as err:
                     if c.changed:
                         c.restore()

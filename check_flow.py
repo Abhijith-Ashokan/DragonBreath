@@ -7,6 +7,8 @@ import gi.repository as repo
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 class App:
+    def add_action(self,*args): pass
+    def set_accels_for_action(self,*args): pass
     def __init__(self,**kw): pass
 adw=MagicMock()
 adw.Application=App

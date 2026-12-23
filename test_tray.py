@@ -1,5 +1,5 @@
 """Check the real GVariant serialization without starting a session bus."""
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 import unittest
 try:
     import gi
@@ -14,6 +14,7 @@ class TrayTests(unittest.TestCase):
     def setUp(self):
         self.tray=object.__new__(Tray)
         self.tray.present=Mock()
+        self.tray.quit_app=Mock()
 
     def send(self,name,args,iface=BAR):
         invocation=Mock()
@@ -54,3 +55,11 @@ class TrayTests(unittest.TestCase):
         self.tray.disappear()
         self.tray.registered(Mock(),None,1)
         self.tray.availability.assert_called_once_with(False)
+
+    def test_quit(self):
+        props=self.send('GetLayout',V('(iias)',(2,0,[])))[1][1]
+        self.assertEqual(props['label'],'Quit DragonBreath')
+        with patch('tray.GLib.idle_add') as idle:
+            self.send('Event',V('(isvu)',(2,'clicked',V('i',0),0)))
+            idle.assert_called_once_with(self.tray.quit_app)
+            self.tray.present.assert_not_called()

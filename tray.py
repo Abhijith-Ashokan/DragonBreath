@@ -44,7 +44,8 @@ XML = """<node>
 
 
 class Tray:
-    def __init__(self, present, availability):
+    def __init__(self, present, availability, quit_app):
+        self.quit_app = quit_app
         self.present = present
         self.availability = availability
         self.generation = 0
@@ -90,25 +91,31 @@ class Tray:
         return V(*props[name])
 
     def handle(self, bus, sender, path, interface, method, params, invocation):
-        # This IPC endpoint can only present the window. It has no controller access.
+        # Only window lifecycle actions are exposed here. Never forward a controller command.
         args = params.unpack()
         answer = None
         root = {'children-display': V('s','submenu')}
-        entry = {'label': V('s','Show DragonBreath'), 'enabled': V('b',True), 'visible': V('b',True)}
+        entries = {i: {'label': V('s',title), 'enabled': V('b',True), 'visible': V('b',True)}
+                   for i,title in ((1,'Show DragonBreath'),(2,'Quit DragonBreath'))}
+        props = {0:root, **entries}
+        quit_requested = False
         if interface == ITEM:
             self.present()
         elif method == 'GetLayout':
-            child = (1,entry,[])
-            items = [V('(ia{sv}av)',child)] if args[1] else []
-            answer = V('(u(ia{sv}av))',(1,child if args[0]==1 else (0,root,items)))
+            key = args[0]
+            items = [V('(ia{sv}av)',(i,p,[])) for i,p in entries.items()] if key==0 and args[1] else []
+            answer = V('(u(ia{sv}av))',(1,(key,props.get(key,{}),items)))
         elif method == 'GetGroupProperties':
-            answer = V('(a(ia{sv}))', ([(i,p) for i,p in [(0,root),(1,entry)] if not args[0] or i in args[0]],))
+            answer = V('(a(ia{sv}))', ([(i,p) for i,p in props.items() if not args[0] or i in args[0]],))
         elif method == 'GetProperty':
-            answer = V('(v)', ((root if args[0]==0 else entry).get(args[1],V('s','')),))
+            answer = V('(v)', (props.get(args[0],{}).get(args[1],V('s','')),))
         elif method in ('Event','EventGroup'):
             events = args[0] if method=='EventGroup' else [args]
-            if any(row[0]==1 and row[1]=='clicked' for row in events):
-                self.present()
+            for row in events:
+                if row[1]=='clicked' and row[0]==1:
+                    self.present()
+                elif row[1]=='clicked' and row[0]==2:
+                    quit_requested = True
             if method=='EventGroup':
                 answer = V('(ai)',([],))
         elif method=='AboutToShow':
@@ -116,3 +123,5 @@ class Tray:
         elif method=='AboutToShowGroup':
             answer = V('(aiai)',([],[]))
         invocation.return_value(answer)
+        if quit_requested:
+            GLib.idle_add(self.quit_app)

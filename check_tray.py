@@ -22,7 +22,7 @@ def run():
         inv.return_value(None)
     reg=bus.register_object('/StatusNotifierWatcher',info.interfaces[0],register,None,None)
     owner=Gio.bus_own_name_on_connection(bus,WATCH,Gio.BusNameOwnerFlags.DO_NOT_QUEUE,None,None)
-    t=Tray(lambda:events.append('shown'),ready.append)
+    t=Tray(lambda:events.append('shown'),ready.append,lambda:events.append('quit'))
     def call(path,iface,name,args):
         replies=[]
         def done(bus,response):
@@ -39,6 +39,8 @@ def run():
     call(MENU,BAR,'Event',V('(isvu)',(1,'clicked',V('i',0),0)))
     call(PATH,ITEM,'Activate',V('(ii)',(0,0)))
     assert events[1:]==['shown','shown']
+    call(MENU,BAR,'Event',V('(isvu)',(2,'clicked',V('i',0),0)))
+    wait(lambda:events[-1]=='quit')
     Gio.bus_unown_name(owner)
     wait(lambda:ready[-1] is False)
     t.close()

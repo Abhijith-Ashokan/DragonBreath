@@ -8,7 +8,7 @@ app="$stage/usr/lib/$pkg"
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$app"
 cat > "$stage/DEBIAN/control" <<'META'
 Package: gl63-fans
-Version: 0.2.0
+Version: 0.2.1
 Architecture: all
 Maintainer: DragonBreath local build <local@localhost>
 Section: utils
@@ -34,4 +34,4 @@ RESTORE
 ln -s gl63-fans "$stage/usr/bin/dragonbreath"
 chmod 755 "$stage/usr/bin/"*
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zxz --build "$stage" gl63-fans_0.2.0_all.deb
+dpkg-deb --root-owner-group -Zxz --build "$stage" gl63-fans_0.2.1_all.deb

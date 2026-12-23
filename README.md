@@ -4,25 +4,27 @@ A native GTK4 fan monitor and experimental fan controller for the MSI GL63 8RC o
 
 > **Hardware support** — GL63 8RC · MS-16P6 · 16P6EMS1.104 only. The offline demo works without this hardware. Do not copy the register map to a different laptop.
 
-## Desktop features in 0.2.0
+## Desktop features in 0.2.1
 
 - **Profiles** saves both fan curves under one name. Use **Load** to put a saved pair in the editor and **Remove** to delete it. Loading a profile never changes the fans. The app stores up to 40 entries in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles are temporary.
 - **Temperature history** switches both charts between RPM and temperature. Each view retains 60 samples per chip in memory. Temperature charts span 0–100 °C.
-- **To tray** hides the connected read-only dashboard when a StatusNotifier host is available. Reopen from the panel item, its **Show DragonBreath** menu or the app launcher. On GNOME the host usually comes from an AppIndicator extension. If the host disappears, the window reopens. The button is disabled while manual controls are authorized. Closing the window still exits.
+- **×** hides the dashboard when a tray is available. Read-only monitoring continues. During manual control, the app requests restoration of any changes it made and waits for the helper to confirm a switch back to read-only monitoring before hiding. Unresolved recovery keeps the window visible. With no tray, or in demo mode, closing exits.
+- **To tray** remains a shortcut for connected read-only monitoring. Reopen from the panel icon, **Show DragonBreath** or the app launcher. On GNOME the tray usually comes from an AppIndicator extension. If the tray disappears, the window reopens.
+- **Quit DragonBreath** in the header or tray menu exits completely. You can also press **Ctrl+Q** in the main window.
 - **Open at login** is optional. It creates a user autostart entry at `~/.config/autostart/io.github.gl63.DragonBreath.desktop` or the equivalent XDG path. It opens the disconnected dashboard and leaves firmware in charge. Authorization and manual fan control always require a separate action.
 - The compact layout highlights the current preset and lines up curve points with their sliders.
 
 ## Validation status
 
-**Experimental 0.2.0**
+**Experimental 0.2.1**
 
 DragonBreath is an independent GNOME utility. MSI has not validated it. The GL63’s observed readouts match the community profile. On the earlier build, one GL63 completed a live RPM check and held about 2,400 RPM during an attended idle trial with the 40% CPU setting. Long-term cooling, load behavior and real-world recovery remain unverified. Keep original cooling in use if those risks are unacceptable.
 
-The 0.2.0 checks cover the controller simulator, saved profiles, login entries, tray message formats and the application flow with stand-in widgets. The updated GTK window and live desktop indicator still need testing on a real Ubuntu session.
+The 0.2.1 checks cover the controller simulator, saved profiles, login entries, tray message formats and the application flow with stand-in widgets. The 0.2.0 tray icon and hide action were confirmed on Ubuntu. The updated close and quit behavior has been tested with simulated hardware and stand-in widgets. Live desktop verification is still pending.
 
 ## Install on Ubuntu
 
-Already using Glide? Restore Automatic, close the old window, then install this package in place. The Debian package remains `gl63-fans` to preserve the existing launcher command and recovery path. Both `dragonbreath` and `gl63-fans` launch the renamed app.
+Upgrading? Restore Automatic and fully quit the previous version before installing this package. The Debian package remains `gl63-fans` to preserve the existing launcher command and recovery path. Both `dragonbreath` and `gl63-fans` launch the renamed app.
 
 To build locally, install Git and dpkg if needed, then run
 
@@ -30,7 +32,7 @@ To build locally, install Git and dpkg if needed, then run
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.2.0_all.deb
+sudo apt install ./gl63-fans_0.2.1_all.deb
 dragonbreath --demo
 ```
 
@@ -67,17 +69,17 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 
 ## Recovery
 
-If **Restore original** fails, close DragonBreath and run
+If **Restore original** fails, quit DragonBreath and run
 
 ```bash
 sudo gl63-fans-restore
 ```
 
-This checks the root-owned recovery record in `/var/lib/gl63-fans/restore.json`. It only attempts to reverse a recorded DragonBreath change. It cannot reset arbitrary third-party changes. If no record exists, no EC changes are made. An unexpected table stops recovery to avoid overwriting unknown values. If the helper reports a lock, close the other session first. If restoration fails, stop heavy workloads. If cooling is inadequate, use the physical Cooler Boost button if it works, then shut down and seek hardware support. Avoid guessing EC values. Keep the recovery record and package until resolved.
+This checks the root-owned recovery record in `/var/lib/gl63-fans/restore.json`. It only attempts to reverse a recorded DragonBreath change. It cannot reset arbitrary third-party changes. If no record exists, no EC changes are made. An unexpected table stops recovery to avoid overwriting unknown values. If the helper reports a lock, quit the other session first. If restoration fails, stop heavy workloads. If cooling is inadequate, use the physical Cooler Boost button if it works, then shut down and seek hardware support. Avoid guessing EC values. Keep the recovery record and package until resolved.
 
 If connection fails, check `modinfo ec_sys` and `sudo cat /sys/module/ec_sys/parameters/write_support` after Connect. The parameter normally reads N when idle. A missing debugfs endpoint or policy restriction can prevent operation. Do not disable system security features for this program.
 
-To uninstall, switch off **Open at login**, restore and verify Automatic, close DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.
+To uninstall, switch off **Open at login**, restore and verify Automatic, quit DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.
 
 ## Audit and rebuild
 

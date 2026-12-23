@@ -68,6 +68,8 @@ class DragonBreath(Adw.Application):
         self.prefs=Preferences(self.demo_config.name if demo else None)
         self.tray=None
         self.tray_ready=False
+        self.leaving=None
+        self.force_exit=False
         self.selected=0
         self.values=[list(core.CPU),list(core.GPU)]
         self.last=0
@@ -85,6 +87,10 @@ class DragonBreath(Adw.Application):
         self.win=Adw.ApplicationWindow(application=self,title='DragonBreath • GL63 Fan Control',
                                         default_width=820,default_height=682)
         self.win.connect('close-request',self.close_window)
+        quit_action=Gio.SimpleAction.new('quit',None)
+        quit_action.connect('activate',lambda *_: self.quit_app())
+        self.add_action(quit_action)
+        self.set_accels_for_action('app.quit',['<Control>q'])
         self.win.set_icon_name('io.github.gl63.DragonBreath')
         shell=box(True,0)
         head=Adw.HeaderBar()
@@ -93,6 +99,10 @@ class DragonBreath(Adw.Application):
         head.pack_start(self.connectbtn)
         self.unlock=button('Enable controls',self.authorize,'suggested-action')
         head.pack_end(self.unlock)
+        menu=Gio.Menu()
+        menu.append('Quit DragonBreath','app.quit')
+        head.pack_end(Gtk.MenuButton(icon_name='open-menu-symbolic',menu_model=menu,
+                                     tooltip_text='Application menu'))
         self.state=label('Demo' if self.demo else 'Offline','gl-chip')
         self.history=Gtk.ToggleButton(label='Temperature history',valign=Gtk.Align.CENTER)
         self.history.connect('toggled',self.history_mode)
@@ -182,7 +192,7 @@ class DragonBreath(Adw.Application):
         else:
             self.message.set_text('Connect to read fan speeds. Ubuntu will ask for administrator authentication.')
             try:
-                self.tray=Tray(self.win.present,self.tray_status)
+                self.tray=Tray(self.win.present,self.tray_status,self.quit_app)
             except (GLib.Error,ValueError,TypeError) as err:
                 print('Tray unavailable:',err,file=sys.stderr)
 
@@ -207,8 +217,14 @@ class DragonBreath(Adw.Application):
             self.win.present()
 
     def minimize(self):
-        if self.tray_ready and not self.control:
+        if self.tray_ready and not self.control and not self.demo and not self.closing:
             self.win.set_visible(False)
+
+    def quit_app(self):
+        if not self.closing:
+            self.force_exit=True
+            self.win.close()
+        return GLib.SOURCE_REMOVE
 
     def login_changed(self,widget):
         try:
@@ -416,6 +432,9 @@ class DragonBreath(Adw.Application):
             self.proc.stdin.close()
         self.proc=self.sample=None
         self.waiting=self.control=False
+        self.leaving=None
+        self.force_exit=False
+        self.win.set_sensitive(True)
         self.state.set_text('Offline')
         if not self.closing and not self.win.get_visible():
             self.win.present()
@@ -429,7 +448,7 @@ class DragonBreath(Adw.Application):
         self.refresh()
 
     def command(self,op):
-        if not self.proc or self.waiting:
+        if not self.proc or (self.waiting and op!='monitor') or (self.leaving and op!='monitor'):
             return
         req={'op':op}
         if op in ('test','apply'):
@@ -443,8 +462,17 @@ class DragonBreath(Adw.Application):
             self.disconnect('Controller connection lost.')
 
     def receive(self,p,s):
-        if self.proc is not p:
+        if self.proc is not p or self.closing:
             return
+        finish=None
+        if self.leaving:
+            # Queued telemetry or a previous command must never count as a restore.
+            if not s.get('monitor_ready'):
+                return
+            finish=self.leaving
+            self.control=False
+            self.leaving=None
+            self.win.set_sensitive(True)
         self.last=time.monotonic()
         self.sample=s
         self.waiting=False
@@ -475,6 +503,10 @@ class DragonBreath(Adw.Application):
                 info='Select a profile, then test both curves for 30 seconds.'
         self.message.set_text(info)
         self.refresh()
+        if finish=='exit' or self.force_exit:
+            self.quit_app()
+        elif finish=='hide':
+            self.minimize()
 
     def poll(self):
         if self.proc and self.sample and not self.waiting:
@@ -484,6 +516,28 @@ class DragonBreath(Adw.Application):
         return not self.closing
 
     def close_window(self,*args):
+        if self.closing:
+            return False
+        if self.leaving:
+            if self.force_exit:
+                self.leaving='exit'
+            return True
+        hide=self.tray_ready and not self.force_exit and not self.demo
+        if self.control and self.proc and self.sample and not self.demo:
+            if self.sample['pending'] and not self.sample['active']:
+                if not self.force_exit:
+                    self.win.present()
+                    self.message.set_text('Recovery pending. Restore original before hiding or choose Quit.')
+                    return True
+            else:
+                self.leaving='hide' if hide else 'exit'
+                self.win.set_sensitive(False)
+                self.message.set_text('Ending manual control and checking the controller…')
+                self.command('monitor')
+                return True
+        if hide and not self.control:
+            self.minimize()
+            return True
         self.closing=True
         if self.tray:
             self.tray.close()
