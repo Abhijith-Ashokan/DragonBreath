@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.deb
+*.log
+*.zip
+build/
+dist/
+.venv/
+.pytest_cache/
+.DS_Store
