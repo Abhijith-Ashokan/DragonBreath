@@ -99,7 +99,7 @@ def draw_curve(c,w,h,speeds,temps,gpu,dark,focus=None):
         c.set_source_rgb(*(hue if active else ink))
         caption(c,x,y-15,f'{speeds[i]}%',12,True)
         c.set_source_rgba(*ink,.92 if active else .72)
-        temp=f'≤ {temps[0]}' if not i else f'> {temps[i-1]}'
+        temp=f'<= {temps[0]}' if not i else f'> {temps[i-1]}'
         caption(c,x,h-10,temp+' °C',11,active)
     c.restore()
 

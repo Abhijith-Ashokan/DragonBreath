@@ -25,6 +25,23 @@ def wait(f,t=4):
 wait(lambda:a.sample)
 assert a.temps[0] and a.temps[1]
 a.history_mode()
+if '--quiet' in sys.argv:
+    assert a.policy()=='quiet'
+    a.command('test')
+    wait(lambda:a.sample.get('quiet_floor')==40)
+    wait(lambda:a.sample.get('quiet_floor')==47,20)
+    assert a.display_row(0)[:3]==(47,47,47)
+    wait(lambda:a.sample.get('quiet_floor')==40,45)
+    wait(lambda:a.sample.get('quiet_floor')==0,95)
+    wait(lambda:a.sample['approved'],70)
+    assert a.sample['approved_policy']=='quiet' and a.sample['original']
+    a.command('apply')
+    wait(lambda:a.sample['active']=='apply')
+    a.command('restore')
+    wait(lambda:a.sample['original'])
+    a.close_window()
+    print('Quiet workflow passed')
+    sys.exit(0)
 a.preset('Steady')
 a.prefs.save('Focus',a.values)
 assert a.prefs.load()['Focus']==a.values

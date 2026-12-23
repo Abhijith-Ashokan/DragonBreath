@@ -2,12 +2,24 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.3.0 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.0 · GTK4 and Libadwaita
 
-Watch the CPU and GPU fans independently, see when they stop, and try a different idle speed for 30 seconds. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
+Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
+
+## Choose a fan profile
+
+| Profile | CPU behavior at idle | GPU curve | Trial |
+|---|---|---|---|
+| Quiet | Allows fan stop and holds at least 40% after a start | Original | 3 min |
+| Steady | Requests at least 40% continuously | Original | 30 s |
+| Performance | Requests at least 42% | Starts at 53% | 30 s |
+
+**New in v0.4** · Quiet responds to a CPU fan start even at 40 °C. It keeps a minimum request for two minutes from detected rotation. The CPU must also spend one uninterrupted minute below 43 °C before Quiet allows a stop. The timers overlap. Higher speeds take effect immediately and can fall after 30 seconds below the corresponding step.
+
+The supervised Quiet trial deliberately requests a spin-up so you can observe the hold and release. **Apply until close** can begin with the fan stopped. The graph shows the active request and the status line explains why it is being held. See [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing. The firmware controls actual rotation.
 
 ## Edit a curve
 
@@ -32,7 +44,7 @@ These previews use the v0.3 chart renderer. Points represent discrete steps. The
 | Check cooling without opening the window | Connect, then open the tray icon menu |
 | Exit completely | Ctrl+Q or Quit DragonBreath |
 
-At idle, a nonzero request starts at 40% for CPU or 53% for GPU. Editing and loading profiles only change the preview. The app requires a successful trial of the same pair before **Apply until close** becomes available.
+At idle, a nonzero request starts at 40% for CPU or 53% for GPU. Editing and loading profiles only change the preview. Editing or loading a saved pair selects fixed curves. Reselect Quiet for adaptive timing. The app requires a successful trial of the same pair and timing policy before **Apply until close** becomes available.
 
 ## Install on Ubuntu
 
@@ -45,7 +57,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.3.0_all.deb
+sudo apt install ./gl63-fans_0.4.0_all.deb
 dragonbreath --demo
 ```
 
@@ -76,19 +88,20 @@ The earlier dashboard on a GL63 8RC, before the v0.3 editor and icon update.
 
 ## Manual control and recovery
 
-**Enable controls** authorizes a separate session. Keep the laptop awake and attended. Use **Test 30 s** while idle and verify that Automatic returns. Confirm the readings before applying the curve for a longer session. The firmware may ignore or round speed requests. Power loss, a crash or a failed controller write can interrupt restoration.
+**Enable controls** authorizes a separate session. Keep the laptop awake and attended. Run the selected trial while idle and verify that Automatic returns. Confirm the readings before applying the curve for a longer session. The firmware may ignore or round speed requests. Power loss, a crash or a failed controller write can interrupt restoration.
 
 If **Restore original** fails, quit and run `sudo gl63-fans-restore`. The recovery command only reverses recorded changes made by this app. See [recovery instructions](docs/guide.md#recovery).
 
 ## Verification
 
-On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.3 changes have simulator and chart-rendering coverage. Native v0.3 panel behavior and sustained cooling under load still need verification. DragonBreath is an independent project with no MSI endorsement.
+On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.4 Quiet timing, recovery and display logic have simulator coverage. Hardware behavior on v0.4, the native desktop interface and sustained cooling under load still need verification. DragonBreath is an independent project with no MSI endorsement.
 
 Run from the checkout with the GUI dependencies installed. These checks use simulated hardware.
 
 ```bash
 /usr/bin/python3 -m unittest -v
 /usr/bin/python3 check_flow.py
+/usr/bin/python3 check_flow.py --quiet
 dbus-run-session -- /usr/bin/python3 check_tray.py
 /usr/bin/python3 render_charts.py
 ```

@@ -130,6 +130,42 @@ class CloseTests(unittest.TestCase):
         self.assertTrue(a.closing)
         self.assertEqual(p.wait(2),0)
 
+    def test_quiet_editor_and_trial_identity(self):
+        a=self.a
+        a.win=None
+        with patch.object(gui,'Tray'):
+            a.do_activate()
+        a.trial,a.apply=MagicMock(),MagicMock()
+        a.scales=[(MagicMock(),MagicMock(),MagicMock()) for _ in range(7)]
+        a.sync()
+        self.assertEqual(a.policy(),'quiet')
+        a.trial.set_label.assert_called_with('Test 3 min')
+        a.control=True
+        a.sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,boost=False,
+                      cpu=40,gpu=37,approved=a.values,approved_policy='fixed')
+        a.refresh()
+        a.apply.set_sensitive.assert_called_with(False)
+        a.sample['approved_policy']='quiet'
+        a.refresh()
+        a.apply.set_sensitive.assert_called_with(True)
+        a.sample.update(active='test',quiet_floor=47)
+        a.sync()
+        a.scales[0][2].set_text.assert_called_with('47%')
+        self.assertEqual(a.values[0][0],0)
+        self.assertEqual(a.display_row(1),list(gui.core.GPU))
+        a.sample=None
+        a.preset('Steady')
+        self.assertEqual(a.policy(),'fixed')
+        a.trial.set_label.assert_called_with('Test 30 s')
+        a.preset('Quiet')
+        a.values[0][0]=40
+        a.sync()
+        a.values[0][0]=0
+        a.sync()
+        self.assertEqual(a.policy(),'fixed')
+        a.preset('Quiet')
+        self.assertEqual(a.policy(),'quiet')
+
     def test_drag_preview_never_writes(self):
         from plots import point_xy
         a=self.a

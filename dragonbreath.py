@@ -74,6 +74,7 @@ class DragonBreath(Adw.Application):
         self.hover=None
         self.focus_step=0
         self.selected=0
+        self.adaptive=True
         self.values=[list(core.CPU),list(core.GPU)]
         self.last=0
 
@@ -233,7 +234,7 @@ class DragonBreath(Adw.Application):
             focus=self.drag[1] if self.drag else self.hover
             if focus is None and self.plot.has_focus():
                 focus=self.focus_step
-            draw_curve(ctx,w,h,self.values[k],(core.CPU_T,core.GPU_T)[k],k,dark,focus)
+            draw_curve(ctx,w,h,self.display_row(k),(core.CPU_T,core.GPU_T)[k],k,dark,focus)
         else:
             temp=self.history.get_active()
             draw_history(ctx,w,h,self.temps[k] if temp else self.hist[k],k,dark,temp)
@@ -276,6 +277,7 @@ class DragonBreath(Adw.Application):
 
     def end_drag(self,gesture,dx,dy):
         self.move_drag(gesture,dx,dy)
+        self.adaptive=self.policy()=='quiet'
         self.drag=None
         self.leave_plot()
 
@@ -354,7 +356,7 @@ class DragonBreath(Adw.Application):
         except (OSError,ValueError) as err:
             self.info('Profiles unavailable',str(err))
             return
-        d=Adw.MessageDialog.new(self.win,'Fan profiles','Demo profiles last until you close this window’s session.' if self.demo else 'Save both curves together. Loading only updates the editor.')
+        d=Adw.MessageDialog.new(self.win,'Fan profiles','Demo saves fixed curves for this session only.' if self.demo else 'Saved profiles use fixed curves. Choose the Quiet preset to use adaptive timing.')
         d.add_response('close','Close')
         d.set_close_response('close')
         pane=box(True,10)
@@ -369,6 +371,7 @@ class DragonBreath(Adw.Application):
                 return
             d.close()
         def load(key):
+            self.adaptive=False
             self.values=[row[:] for row in saved[key]]
             self.sync()
             d.close()
@@ -395,7 +398,18 @@ class DragonBreath(Adw.Application):
         d.set_extra_child(pane)
         d.present()
 
+    def policy(self):
+        return 'quiet' if self.adaptive and self.values==PROFILES['Quiet'] else 'fixed'
+
+    def display_row(self,i):
+        floor=(self.sample or {}).get('quiet_floor')
+        if i==0 and floor is not None:
+            return core.quiet_curve(floor)
+        return self.values[i]
+
     def sync(self):
+        if not self.drag and self.values!=PROFILES['Quiet']:
+            self.adaptive=False
         self.updating=True
         i=self.selected
         temps=(core.CPU_T,core.GPU_T)[i]
@@ -403,8 +417,8 @@ class DragonBreath(Adw.Application):
         for j,(scale,cap,pct) in enumerate(self.scales):
             cap.set_text(('≤ '+str(temps[0]) if not j else '> '+str(temps[j-1]))+' °C')
             scale.set_range(floors[j],100)
-            scale.set_value(self.values[i][j])
-            pct.set_text(str(self.values[i][j])+'%')
+            scale.set_value(self.display_row(i)[j])
+            pct.set_text(str(self.display_row(i)[j])+'%')
             scale.set_tooltip_text('Idle fan off or ≥ '+str(floors[1])+'%' if j==0 else 'Minimum '+str(floors[j])+'%')
         self.updating=False
         self.plot.queue_draw()
@@ -426,6 +440,7 @@ class DragonBreath(Adw.Application):
 
     def preset(self,name):
         self.drag=None
+        self.adaptive=name=='Quiet'
         self.values=[x[:] for x in PROFILES[name]]
         self.sync()
 
@@ -433,13 +448,16 @@ class DragonBreath(Adw.Application):
         s=self.sample or {}
         active=s.get('active')
         preset=next((k for k,v in PROFILES.items() if v==self.values),'Custom')
+        if preset=='Quiet' and self.policy()=='fixed':
+            preset='Stored'
         for b in self.presets:
             if b.get_label()==preset:
                 b.add_css_class('suggested-action')
             else:
                 b.remove_css_class('suggested-action')
         self.description.set_text(preset+'   ·   '+{
-            'Quiet':'Stored curves with fan stop at idle.',
+            'Quiet':'Adaptive CPU · 2 min minimum run · 1 min below 43 °C to allow a stop. GPU unchanged.',
+            'Stored':'Fixed factory curves. Select Quiet for adaptive timing.',
             'Steady':'Keeps the CPU at 40% through the first step. GPU stays on its stored curve.',
             'Performance':'Both fans run at idle and rise to 100% at the top step.',
             'Custom':'Edited speeds. The next steps rise automatically when needed.'}[preset])
@@ -450,9 +468,10 @@ class DragonBreath(Adw.Application):
         self.connectbtn.set_sensitive(not self.proc)
         self.unlock.set_visible(not self.demo and not self.control)
         self.unlock.set_sensitive(bool(self.sample and not self.waiting))
+        self.trial.set_label('Test 3 min' if self.policy()=='quiet' else 'Test 30 s')
         self.trial.set_sensitive(ready)
         self.boost.set_sensitive(ready)
-        self.apply.set_sensitive(bool(ready and s.get('approved')==self.values))
+        self.apply.set_sensitive(bool(ready and s.get('approved')==self.values and s.get('approved_policy')==self.policy()))
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
         self.restore.set_label('Stop boost' if active=='boost' else 'Restore original')
         self.choose.set_sensitive(not active and not self.waiting)
@@ -465,7 +484,8 @@ class DragonBreath(Adw.Application):
             self.drag=None
             self.hover=None
         self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+
-              'Drag points up or down. Test both curves before applying.')
+              ('Editing or loading a curve switches to a fixed curve.' if self.policy()=='quiet' else
+               'Drag points up or down. Test both curves before applying.'))
 
     def confirm(self,title,body,ok,callback):
         d=Adw.MessageDialog.new(self.win,title,body)
@@ -494,6 +514,13 @@ class DragonBreath(Adw.Application):
         detail=('Simulation only.' if self.demo else
              'This changes the embedded controller. Stay nearby and stop if cooling behaves unexpectedly. '
              'Restoration after an interruption cannot be guaranteed.')
+        if op!='boost' and self.policy()=='quiet':
+            msg='Test Quiet for 3 minutes?' if op=='test' else 'Apply adaptive Quiet until close?'
+            detail+='\n\n'+('The trial starts the CPU fan at a minimum of 40% and then returns to Automatic after 3 minutes. '
+                             if op=='test' else 'The CPU fan can stay off until it starts or the CPU exceeds 50 °C. ')
+            detail+=('Quiet updates the CPU curve during use. It holds at least 40% for 2 minutes after rotation '
+                     'and allows a stop after 1 minute below 43 °C. Higher steps can drop after 30 seconds. '
+                     'The GPU curve stays unchanged. Base requests follow.')
         if op!='boost':
             detail+='\n\nCPU %   '+'  '.join(map(str,self.values[0]))+'\nGPU %   '+'  '.join(map(str,self.values[1]))
         self.confirm(msg,detail,'Start',lambda:self.command(op))
@@ -558,14 +585,14 @@ class DragonBreath(Adw.Application):
             self.hist[i].clear()
             self.temps[i].clear()
             plot.queue_draw()
-        self.refresh()
+        self.sync()
 
     def command(self,op):
         if not self.proc or (self.waiting and op!='monitor') or (self.leaving and op!='monitor'):
             return
         req={'op':op}
         if op in ('test','apply'):
-            req.update(cpu=self.values[0],gpu=self.values[1])
+            req.update(cpu=self.values[0],gpu=self.values[1],policy=self.policy())
         try:
             self.proc.stdin.write(json.dumps(req).encode()+b'\n')
             if op!='read':
@@ -587,7 +614,10 @@ class DragonBreath(Adw.Application):
             self.leaving=None
             self.win.set_sensitive(True)
         self.last=time.monotonic()
+        old_floor=(self.sample or {}).get('quiet_floor')
         self.sample=s
+        if old_floor!=s.get('quiet_floor'):
+            self.sync()
         if self.tray:
             self.tray.update(s)
         self.waiting=False
@@ -605,6 +635,8 @@ class DragonBreath(Adw.Application):
             state+=f" · {s['remaining']} s"
         self.state.set_text(('Demo   /   ' if self.demo else '')+state)
         info=s['notice']
+        if 'quiet_floor' in s:
+            info=f"Quiet · CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}. Stay nearby and restore before sleep."
         if not info:
             if s['active']:
                 info='Stay nearby. Restore original settings before suspend or shutdown.'
@@ -615,7 +647,7 @@ class DragonBreath(Adw.Application):
             elif not self.control:
                 info='Read-only monitoring. Enable controls to run a trial.'
             else:
-                info='Select a profile, then test both curves for 30 seconds.'
+                info='Select a profile and run its trial before applying.'
         self.message.set_text(info)
         self.refresh()
         if finish=='exit' or self.force_exit:

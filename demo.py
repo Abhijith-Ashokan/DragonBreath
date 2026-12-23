@@ -27,13 +27,24 @@ class Dummy:
         self.mem[a:a+2]=(int(478000/r) if r else 0).to_bytes(2,'big')
 
 class Sim(Dummy):
+    def put(self,a,v):
+        if a==core.MODE and v==core.ADV:
+            self.start=time.monotonic()
+        super().put(a,v)
+
     def get(self,a,n=1):
         t=time.monotonic()
         boost=self.mem[0x98]&128
         auto=self.mem[0xf4]==core.AUTO
-        self.mem[0x68]=round(43+5*math.sin(t/6))
+        if auto:
+            self.mem[0x68]=round(43+5*math.sin(t/6))
+        else:
+            age=(t-self.start)%200
+            self.mem[0x68]=60 if 10<=age<16 else 52 if 5<=age<22 else round(39+2*math.sin(t/6))
         self.mem[0x80]=round(39+2*math.cos(t/9))
-        speed=40 if auto and self.mem[0x68]>41 else self.mem[0x72]
+        speed=self.mem[0x72+sum(self.mem[0x68]>b for b in core.CPU_T)]
+        if auto:
+            speed=40 if self.mem[0x68]>41 else 0
         self.rpm(0xcc,5850 if boost else speed*57)
         self.rpm(0xca,5680 if boost else self.mem[0x8a]*55)
         return super().get(a,n)
