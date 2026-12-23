@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -115,6 +116,75 @@ class QuietPolicy:
             self.reason = 'Fan stop allowed'
         return self.floor
 
+# Only the supervised calibration can request intermediate idle speeds.
+# A successful run measures sustained rotation, never cold-start ability.
+CAL_STEPS = (40, 37, 34, 31, 28, 25)
+CAL_STEP_SECONDS = 20
+CAL_SETTLE = 12
+
+def calibration_curve(speed):
+    check(type(speed) is int and speed in CAL_STEPS, 'Invalid calibration step.')
+    return ((speed,)+CPU[1:], GPU)
+
+
+class Calibration:
+    def __init__(self,now):
+        self.started=self.last=self.step_start=now
+        self.rows=[]
+        self.samples=[]
+        self.spinning=False
+        self.speed=CAL_STEPS[0]
+
+    def observe(self,s,now):
+        """Return a reason to end, or an empty string to continue."""
+        age=now-self.step_start
+        rpm=s['cr']
+        if not (10<=s['cpu']<50 and 10<=s['gpu']<50):
+            return 'Idle temperature limit reached or invalid reading.'
+        if now-self.last>3 or now-self.started>=135:
+            return 'Calibration timed out or readings were interrupted.'
+        self.last=now
+        if not self.spinning and age<6 and rpm<1200:
+            return ''
+        if not 1200<=rpm<=6000:
+            return 'CPU fan stopped or RPM outside calibration limits.'
+        self.spinning=True
+        if self.rows and rpm<0.7*self.rows[-1]['rpm']:
+            return 'CPU speed dropped too quickly.'
+        if age<CAL_SETTLE:
+            return ''
+        # Avoid counting bursts of requests as independent samples.
+        if not self.samples or now-self.samples[-1][0]>=0.75:
+            self.samples.append((now,rpm))
+        if age<CAL_STEP_SECONDS:
+            return ''
+        if len(self.samples)<6 or self.samples[-1][0]-self.samples[0][0]<6:
+            return 'Too few independent RPM readings.'
+        values=[r for _,r in self.samples]
+        mid=round(statistics.median(values))
+        if max(values)-min(values)>0.1*mid:
+            return 'RPM did not settle.'
+        if not self.rows and mid<1800:
+            return 'Unexpectedly slow 40% baseline.'
+        if self.rows and mid>self.rows[-1]['rpm']*1.1:
+            return 'CPU speed rose unexpectedly.'
+        self.rows.append(dict(speed=self.speed,rpm=mid,low=min(values),high=max(values)))
+        if len(self.rows)==len(CAL_STEPS):
+            return 'Calibration complete.'
+        return ''
+
+    def advance(self,now):
+        self.speed=CAL_STEPS[len(self.rows)]
+        self.step_start=now
+        self.samples.clear()
+
+    def status(self,now,active):
+        age=max(0,now-self.step_start)
+        return dict(rows=list(self.rows),speed=self.speed if active else None,
+                    remaining=max(0,math.ceil(CAL_STEP_SECONDS-age)) if active else 0,
+                    phase='Settling' if age<CAL_SETTLE else 'Measuring')
+
+
 class Hardware:
     def __init__(self):
         check_machine()
@@ -181,6 +251,7 @@ class Controller:
         self.active=None
         self.approved=self.approved_policy=None
         self.quiet=None
+        self.calibration=None
         self.changed=False
         self.notice=''
         self.verify()
@@ -229,12 +300,21 @@ class Controller:
             self.setbyte(BOOST,self.val(BOOST)&127)
             check(not self.val(BOOST)&128,'Boost still active.')
         else:
-            intended=curves(data['cpu'],data['gpu'])
+            previous=(CPU,GPU)
+            if data['kind']=='calibrate':
+                intended=calibration_curve(data['speed'])
+                if 'previous' in data:
+                    previous=calibration_curve(data['previous'])
+                    check(CAL_STEPS.index(data['speed'])==CAL_STEPS.index(data['previous'])+1,
+                          'Invalid calibration recovery sequence.')
+                else:
+                    check(data['speed']==CAL_STEPS[0],'Invalid calibration baseline.')
+            else:
+                intended=curves(data['cpu'],data['gpu'])
             check(self.val(MODE) in (AUTO,ADV),'Unexpected fan mode. External changes detected.')
             self.setbyte(MODE,AUTO)
             check(self.val(MODE)==AUTO,'Automatic mode not confirmed.')
-            previous=(CPU,GPU)
-            if 'previous_cpu' in data:
+            if 'previous_cpu' in data and data['kind']!='calibrate':
                 previous=curves(data['previous_cpu'],GPU)
                 for table in (previous,intended):
                     check(table[1]==GPU and table[0][0] in CPU and table[0]==quiet_curve(table[0][0]),
@@ -258,7 +338,12 @@ class Controller:
         action=cmd['op']
         policy=cmd.get('policy','fixed')
         check(policy in ('quiet','fixed'),'Unknown profile policy.')
-        if action=='boost':
+        if action=='calibrate':
+            check(set(cmd)=={'op'},'Calibration uses the built-in sequence only.')
+            check(s['cpu']<45 and s['gpu']<45,'Calibration requires both chips below 45 °C.')
+            self.approved=self.approved_policy=None
+            seq=calibration_curve(CAL_STEPS[0])
+        elif action=='boost':
             check(policy=='fixed','Boost cannot use Quiet.')
             seq=(CPU,GPU)
         else:
@@ -272,7 +357,11 @@ class Controller:
         effective=seq
         if quiet:
             effective=(quiet_curve(quiet.update(s['cpu'],s['cr'],self.now())),GPU)
-        self.io.save(dict(kind=action,cpu=effective[0],gpu=effective[1]))
+        self.calibration=None
+        if action=='calibrate':
+            self.io.save(dict(kind=action,speed=CAL_STEPS[0]))
+        else:
+            self.io.save(dict(kind=action,cpu=effective[0],gpu=effective[1]))
         self.changed=True
         self.pending=True
         try:
@@ -288,6 +377,8 @@ class Controller:
             self.quiet=quiet
             self.policy=policy
             self.t0=self.now()
+            if action=='calibrate':
+                self.calibration=Calibration(self.t0)
             self.last=[self.t0,self.t0]
             self.pending=False
             self.notice=''
@@ -317,13 +408,53 @@ class Controller:
         check(self.tables()==(target,GPU),'Quiet curve readback failed.')
         self.effective=(target,GPU)
 
+    def advance_calibration(self):
+        cal=self.calibration
+        target=calibration_curve(CAL_STEPS[len(cal.rows)])
+        self.verify()
+        check(self.tables()==self.effective,'Fan curve changed externally.')
+        self.io.save(dict(kind='calibrate',previous=cal.speed,speed=target[0][0]))
+        # Recheck after the synchronous recovery record write.
+        s=self.readings()
+        check(s['mode']==ADV and not s['boost'] and self.tables()==self.effective,
+              'Controller settings changed during calibration.')
+        check(10<=s['cpu']<50 and 10<=s['gpu']<50 and 1200<=s['cr']<=6000
+              and abs(s['cr']-cal.rows[-1]['rpm'])<=0.1*cal.rows[-1]['rpm']
+              and self.now()-cal.last<=3,'Idle readings changed before the next step.')
+        self.io.put(0x72,target[0][0])
+        check(self.tables()==target,'Calibration readback failed.')
+        self.effective=target
+        cal.advance(self.now())
+
+    def calibration_tick(self,s,now):
+        cal=self.calibration
+        try:
+            if s['mode']!=ADV or s['boost'] or self.tables()!=self.effective:
+                reason='Controller settings changed externally.'
+            else:
+                reason=cal.observe(s,now)
+            if not reason and cal.rows and cal.rows[-1]['speed']==cal.speed:
+                self.advance_calibration()
+        except Exception:
+            self.restore()
+            raise
+        if reason:
+            self.restore()
+            if len(cal.rows)<len(CAL_STEPS):
+                reason=f'Stopped at {cal.speed}%. '+reason
+            self.notice=reason+' '+self.notice
+            return self.readings()
+        return s
+
     def tick(self):
         s=self.readings()
         action=self.active
         now=self.now()
         elapsed=now-self.t0 if action else 0
         limit={'test':QUIET_TRIAL if self.quiet else 30,'boost':60}.get(action)
-        if action:
+        if action=='calibrate':
+            s=self.calibration_tick(s,now)
+        elif action:
             cause=''
             done=limit and elapsed>=limit
             if action=='boost':
@@ -358,6 +489,8 @@ class Controller:
                     self.approved=self.approved_policy=None
                     self.restore()
                     raise
+        if self.calibration:
+            s['calibration']=self.calibration.status(now,self.active=='calibrate')
         if self.quiet:
             s.update(quiet_floor=self.quiet.floor,quiet_reason=self.quiet.reason)
         s.update(active=self.active or '',remaining=max(0,math.ceil(limit-elapsed)) if limit and self.active else 0,
@@ -371,7 +504,7 @@ class Controller:
             check(control,'Read-only session.')
             if op=='restore':
                 self.restore()
-            elif op in ('test','boost','apply'):
+            elif op in ('test','boost','apply','calibrate'):
                 self.start(cmd)
             else:
                 raise ValueError('Unknown command.')

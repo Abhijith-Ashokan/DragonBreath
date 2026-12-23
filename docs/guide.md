@@ -8,6 +8,23 @@
 4. Choose **Steady**. Check both tabs. **Test 30 s** asks before applying the shown curve. It selects Advanced mode for both fans. The CPU idle request is 40%, matching the first running step. The stored GPU table remains unchanged, although its behavior in Advanced can differ from Automatic. Percentages are controller requests, not measured RPM. Check that CPU RPM stabilizes, then wait for the verified return to Automatic. A successful readback cannot establish that the cooling behavior is safe under heavy load.
 5. If the result was satisfactory, **Apply until close** can reapply that exact tested pair and policy in this session. Keep it attended. **Restore original** stops a test or a session early and checks the restored bytes. Verify the Automatic label before closing. If another program or the physical switch changes modes, check the hardware state.
 
+## CPU fan calibration
+
+**Calibrate CPU** is a separate, optional diagnostic for a noisy idle fan. It uses the Advanced fan mode and only adjusts the first CPU speed entry. The GPU table, higher CPU steps and temperature breakpoints stay original. The firmware determines actual RPM. Lower requests can stall the fan or produce identical speeds.
+
+1. Try `dragonbreath --demo` and choose **Calibrate CPU**. The demonstration uses synthetic readings. Its results cannot predict your laptop’s RPM.
+2. Before a live run, follow the precautions in **First live session**. Use **Restore original** if necessary, verify Automatic and turn off Cooler Boost. Keep both chips below 45 °C for the start. Choose **Connect → Enable controls → Calibrate CPU** and review the prompt.
+3. Remain at idle, awake and present. Select **Stop and restore** immediately if you hear repeated starts, clicking, or any unexpected fan behaviour. A crash or controller fault can prevent restoration. See [Recovery](#recovery) if Automatic is not confirmed.
+4. Look for the verified restoration message and **Automatic**. Compare the median RPM and range for each completed request. A dash means the step was not measured successfully. If the test stops early, check the reason before considering another run. Results disappear when dismissed, disconnected or replaced by another test.
+
+### Reading the results
+
+The helper requests **40 → 37 → 34 → 31 → 28 → 25%** in order. Each step lasts about 20 seconds, including 12 seconds to settle. At least six readings spanning six seconds are required. The display flags reductions under 100 RPM as inconclusive. The lowest observed RPM is a short measurement on an already spinning fan. It cannot establish the true minimum, the cold-start speed, the sound level or reliability over time.
+
+Both chip temperatures must remain valid and below 50 °C. The helper allows up to six seconds for initial rotation. Once spinning, a CPU reading outside 1,200–6,000 RPM or a drop greater than 30% from the previous median ends calibration. A baseline below 1,800 RPM, a measured range wider than 10% of the median, or a median increase greater than 10% also stops progression. The time limit is 135 seconds and a gap over three seconds between samples aborts the test when polling resumes. The helper also attempts to restore Automatic on lost communication or changed settings. These are conservative application checks, not manufacturer specifications.
+
+**Apply until close** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request in the editor. Calibration clears previous trial approval. Select your profile and let **Test 3 min** (Quiet) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
+
 ## Adaptive Quiet
 
 Use **Quiet** for longer runs separated by periods of silence. Use **Steady** if a continuous 40% idle request sounds better to you. Actual fan speed and the decision to stop still depend on the laptop.

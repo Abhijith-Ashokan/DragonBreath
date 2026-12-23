@@ -25,6 +25,18 @@ def wait(f,t=4):
 wait(lambda:a.sample)
 assert a.temps[0] and a.temps[1]
 a.history_mode()
+if '--calibrate' in sys.argv:
+    a.command('calibrate')
+    wait(lambda:a.sample['active']=='calibrate')
+    assert a.sample['calibration']['speed']==40
+    wait(lambda:not a.sample['active'],140)
+    result=a.sample['calibration']['rows']
+    assert [row['speed'] for row in result]==list(g.core.CAL_STEPS),repr(a.sample)
+    assert a.sample['original'] and not a.sample['approved']
+    a.dismiss_calibration()
+    a.close_window()
+    print('Calibration workflow passed',result)
+    sys.exit(0)
 if '--quiet' in sys.argv:
     assert a.policy()=='quiet'
     a.command('test')

@@ -119,7 +119,8 @@ class DragonBreath(Adw.Application):
         self.hidebtn=button('To tray',self.minimize)
         self.hidebtn.set_visible(False)
         head.pack_start(self.hidebtn)
-        title=add(box(),label('Cooling overview','gl-name',True),self.history,self.state)
+        self.calibrate=button('Calibrate CPU',self.ask_calibration)
+        title=add(box(),label('Cooling overview','gl-name',True),self.calibrate,self.history,self.state)
         self.cards=box(False,10)
         self.cards.set_homogeneous(True)
         self.metrics=[]
@@ -209,7 +210,24 @@ class DragonBreath(Adw.Application):
         self.login.connect('toggled',self.login_changed)
         self.hint.set_hexpand(True)
         footer=add(box(),self.hint,self.login)
-        body=add(box(True,8,('gl-body',)),title,self.cards,self.message,self.editor,actions,footer)
+        self.cal_title=label('CPU calibration','title-3',True)
+        self.cal_detail=label('','gl-note')
+        self.cal_detail.set_wrap(True)
+        self.cal_detail.set_selectable(True)
+        self.cal_labels=[]
+        readings=box()
+        readings.set_homogeneous(True)
+        for speed in core.CAL_STEPS:
+            median=label('—','gl-pct')
+            span=label('','dim-label gl-note')
+            self.cal_labels.append((median,span))
+            readings.append(add(box(True,3),label(f'{speed}%','dim-label gl-note'),median,span))
+        self.cal_dismiss=button('Dismiss',self.dismiss_calibration)
+        self.cal_card=add(box(True,6,('card','gl-card')),add(box(),self.cal_title,self.cal_dismiss),
+                          self.cal_detail,label('Median RPM and measured range','dim-label gl-note'),readings)
+        self.cal_card.set_visible(False)
+        self.cal_hidden=False
+        body=add(box(True,8,('gl-body',)),title,self.cards,self.message,self.cal_card,self.editor,actions,footer)
         scroll=Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                   vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,vexpand=True)
         scroll.set_child(body)
@@ -469,11 +487,14 @@ class DragonBreath(Adw.Application):
         self.unlock.set_visible(not self.demo and not self.control)
         self.unlock.set_sensitive(bool(self.sample and not self.waiting))
         self.trial.set_label('Test 3 min' if self.policy()=='quiet' else 'Test 30 s')
+        self.calibrate.set_sensitive(bool(ready and s['cpu']<45 and s['gpu']<45))
+        self.calibrate.set_tooltip_text('Enable controls in Automatic with both chips below 45 °C. Tests CPU idle RPM only.')
         self.trial.set_sensitive(ready)
         self.boost.set_sensitive(ready)
-        self.apply.set_sensitive(bool(ready and s.get('approved')==self.values and s.get('approved_policy')==self.policy()))
+        approved=s.get('approved')==self.values and s.get('approved_policy')==self.policy()
+        self.apply.set_sensitive(bool(ready and approved))
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
-        self.restore.set_label('Stop boost' if active=='boost' else 'Restore original')
+        self.restore.set_label({'boost':'Stop boost','calibrate':'Stop and restore'}.get(active,'Restore original'))
         self.choose.set_sensitive(not active and not self.waiting)
         self.library.set_sensitive(not active and not self.waiting)
         self.hidebtn.set_sensitive(not self.control and self.sample is not None)
@@ -483,9 +504,23 @@ class DragonBreath(Adw.Application):
         if not self.editable():
             self.drag=None
             self.hover=None
-        self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+
-              ('Editing or loading a curve switches to a fixed curve.' if self.policy()=='quiet' else
-               'Drag points up or down. Test both curves before applying.'))
+        if active=='calibrate':
+            self.hint.set_text('Stay at idle. Stop and restore if the fan sounds abnormal.')
+            return
+        if active=='test':
+            hint='Let the trial finish and return to Automatic to unlock Apply.'
+        elif active:
+            hint='Restore original settings before sleep or shutdown.'
+        elif ready and not approved:
+            trial='Test 3 min' if self.policy()=='quiet' else 'Test 30 s'
+            hint=f'To unlock Apply, finish {trial} with these exact settings.'
+        elif ready:
+            hint='Trial passed. Check the readings before applying.'
+        elif self.policy()=='quiet':
+            hint='Editing or loading a curve switches to a fixed curve.'
+        else:
+            hint='Drag points up or down. Test both curves before applying.'
+        self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+hint)
 
     def confirm(self,title,body,ok,callback):
         d=Adw.MessageDialog.new(self.win,title,body)
@@ -506,6 +541,59 @@ class DragonBreath(Adw.Application):
             'Close other fan tools. Keep the laptop awake and attended. A crash or power loss can interrupt recovery. '
             'Authorizing alone leaves the fan settings unchanged.',
             'Enable controls',lambda:self.launch(True))
+
+    def dismiss_calibration(self):
+        self.cal_hidden=True
+        self.cal_card.set_visible(False)
+
+    def ask_calibration(self):
+        warning=('Simulation only. No hardware access.' if self.demo else
+                 'Experimental EC writes below the usual idle request can stall the fan. '
+                 'Keep the laptop idle, awake and attended. Stop if anything sounds wrong. '
+                 'Recovery after a crash or power loss is not guaranteed.')
+        self.confirm('Calibrate CPU fan at idle?',
+            warning+'\n\nAbout 2 minutes. Start at 40% and step down to 25% while readings remain stable. '
+            'Only the CPU idle point changes in Advanced mode. The helper attempts to restore Automatic on exit.'
+            '\n\nThis measures an already spinning fan. No profile will be saved or applied.',
+            'Start calibration',lambda:self.command('calibrate'))
+
+    def update_calibration(self,s):
+        cal=s.get('calibration')
+        active=s.get('active')=='calibrate'
+        self.editor.set_visible(not active)
+        if active or not cal:
+            self.cal_hidden=False
+        self.cal_card.set_visible(bool(cal) and not self.cal_hidden)
+        if not cal:
+            return
+        rows=cal['rows']
+        speed=cal['speed']
+        self.cal_title.set_text(('Demo · ' if self.demo else '')+
+                                ('CPU calibration' if active else 'CPU calibration results'))
+        if active:
+            self.cal_detail.set_text(f"Step {len(rows)+1} of {len(core.CAL_STEPS)}  ·  {speed}%  ·  "
+                                     f"{cal['phase']}  ·  {cal['remaining']} s left in step")
+        elif rows:
+            best=min(rows,key=lambda row:row['rpm'])
+            delta=rows[0]['rpm']-best['rpm']
+            if len(rows)==1:
+                result='Only the baseline settled.'
+            elif delta<100:
+                result='No clear reduction from 40% (under 100 RPM).'
+            else:
+                result=f"Lowest median at {best['speed']}% · {delta:,} RPM below the 40% baseline."
+            self.cal_detail.set_text(result+' Running speeds only. No profile changed.')
+        else:
+            self.cal_detail.set_text('No completed readings. No profile changed.')
+        for i,(median,span) in enumerate(self.cal_labels):
+            if i<len(rows):
+                row=rows[i]
+                median.set_text(f"{row['rpm']:,}")
+                span.set_text(f"{row['low']}–{row['high']}")
+            else:
+                median.set_text('…' if core.CAL_STEPS[i]==speed else '—')
+                span.set_text('')
+        self.cal_dismiss.set_visible(not active)
 
     def ask(self,op):
         msg={'test':'Run this curve for 30 seconds, then restore Automatic?',
@@ -576,6 +664,7 @@ class DragonBreath(Adw.Application):
         if self.tray:
             self.tray.update()
         self.state.set_text('Offline')
+        self.update_calibration({})
         if not self.closing and not self.win.get_visible():
             self.win.present()
         self.message.set_text(msg+' If a change was interrupted, run sudo gl63-fans-restore.')
@@ -628,13 +717,16 @@ class DragonBreath(Adw.Application):
             self.hist[i].append(rpm)
             self.temps[i].append(s[('cpu','gpu')[i]])
             plot.queue_draw()
-        state={'test':'Trial','apply':'Manual','boost':'Cooler Boost'}.get(s['active'])
+        self.update_calibration(s)
+        state={'test':'Trial','apply':'Manual','boost':'Cooler Boost','calibrate':'Calibrating'}.get(s['active'])
         if not state:
             state='Cooler Boost' if s['boost'] else ('Automatic' if s['mode']==core.AUTO else 'External mode')
         if s['remaining']:
             state+=f" · {s['remaining']} s"
         self.state.set_text(('Demo   /   ' if self.demo else '')+state)
         info=s['notice']
+        if s['active']=='calibrate':
+            info='CPU idle test · Keep the laptop awake and idle. The GPU curve stays unchanged.'
         if 'quiet_floor' in s:
             info=f"Quiet · CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}. Stay nearby and restore before sleep."
         if not info:

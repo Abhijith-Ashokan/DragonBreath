@@ -166,6 +166,53 @@ class CloseTests(unittest.TestCase):
         a.preset('Quiet')
         self.assertEqual(a.policy(),'quiet')
 
+    def test_calibration_ui(self):
+        a=self.a
+        a.win=None
+        with patch.object(gui,'Tray'):
+            a.do_activate()
+        a.cal_card=MagicMock()
+        a.cal_detail=MagicMock()
+        a.editor=MagicMock()
+        a.calibrate=MagicMock()
+        a.hint=MagicMock()
+        a.apply=MagicMock()
+        a.restore=MagicMock()
+        a.confirm=MagicMock()
+        a.command=MagicMock()
+        a.ask_calibration()
+        a.command.assert_not_called()
+        a.confirm.call_args.args[-1]()
+        a.command.assert_called_once_with('calibrate')
+        a.control=True
+        a.sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,boost=False,
+                      cpu=45,gpu=37)
+        a.refresh()
+        a.calibrate.set_sensitive.assert_called_with(False)
+        a.sample['cpu']=40
+        a.refresh()
+        a.calibrate.set_sensitive.assert_called_with(True)
+        self.assertIn('Test 3 min',a.hint.set_text.call_args.args[0])
+        a.preset('Steady')
+        self.assertIn('Test 30 s',a.hint.set_text.call_args.args[0])
+        cal=dict(rows=[],speed=40,phase='Settling',remaining=20)
+        a.sample.update(active='calibrate',calibration=cal)
+        a.refresh()
+        a.update_calibration(a.sample)
+        a.restore.set_label.assert_called_with('Stop and restore')
+        a.editor.set_visible.assert_called_with(False)
+        a.cal_card.set_visible.assert_called_with(True)
+        a.sample.update(active='')
+        a.refresh()
+        a.apply.set_sensitive.assert_called_with(False)
+        cal.update(speed=None,rows=[dict(speed=v,rpm=2350,low=2320,high=2380) for v in (40,37)])
+        a.update_calibration(a.sample)
+        self.assertIn('No clear reduction',a.cal_detail.set_text.call_args.args[0])
+        a.editor.set_visible.assert_called_with(True)
+        a.dismiss_calibration()
+        a.update_calibration(a.sample)
+        a.cal_card.set_visible.assert_called_with(False)
+
     def test_drag_preview_never_writes(self):
         from plots import point_xy
         a=self.a

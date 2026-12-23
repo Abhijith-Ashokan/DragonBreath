@@ -36,8 +36,10 @@ class Sim(Dummy):
         t=time.monotonic()
         boost=self.mem[0x98]&128
         auto=self.mem[0xf4]==core.AUTO
-        if auto:
-            self.mem[0x68]=round(43+5*math.sin(t/6))
+        if self.record and self.record['kind']=='calibrate':
+            self.mem[0x68]=round(39+2*math.sin(t/6))
+        elif auto:
+            self.mem[0x68]=round(41+3*math.sin(t/6))
         else:
             age=(t-self.start)%200
             self.mem[0x68]=60 if 10<=age<16 else 52 if 5<=age<22 else round(39+2*math.sin(t/6))
