@@ -21,7 +21,7 @@ import controller as core
 from plots import adjust, drag_values, draw_curve, draw_history, hit_test
 from preferences import Preferences
 from tray import Tray
-from run_stats import RunHistory
+from run_stats import IntelPackage, RunHistory
 from sleep_guard import SleepGuard
 from version import VERSION
 
@@ -70,6 +70,7 @@ class DragonBreath(Adw.Application):
         self.demo_config=tempfile.TemporaryDirectory() if demo else None
         self.prefs=Preferences(self.demo_config.name if demo else None)
         self.runs=RunHistory(self.demo_config.name if demo else None)
+        self.intel=None if demo else IntelPackage()
         self.guard=SleepGuard(self.prepare_sleep)
         self.requests=collections.deque()
         self.saved_profile=None
@@ -155,7 +156,12 @@ class DragonBreath(Adw.Application):
             summary.set_visible(False)
             summary.set_tooltip_text('Minimum and maximum temperature and RPM since this run began')
             self.run_labels.append(summary)
-            add(card,label(name,'gl-kicker dim-label'),add(box(),t,r),plot,
+            heading=add(box(),label(name,'gl-kicker dim-label',True))
+            if i==0:
+                self.intel_label=label('','dim-label gl-note')
+                self.intel_label.set_tooltip_text('Intel package temperature from Linux coretemp. The main CPU reading comes from the embedded controller.')
+                heading.append(self.intel_label)
+            add(card,heading,add(box(),t,r),plot,
                 self.axes[i],summary)
             self.cards.append(card)
         self.message=label('','gl-note gl-wrap',True)
@@ -295,7 +301,7 @@ class DragonBreath(Adw.Application):
     def show_runs(self):
         if self.run_window is None:
             self.run_window=Gtk.Window(title='Run history',transient_for=self.win,
-                destroy_with_parent=True,hide_on_close=True,default_width=500,default_height=500)
+                destroy_with_parent=True,hide_on_close=True,default_width=550,default_height=550)
             frame=box(True,10,('gl-body',))
             self.run_note=label('','dim-label gl-note')
             self.run_note.set_wrap(True)
@@ -314,17 +320,31 @@ class DragonBreath(Adw.Application):
             title.set_wrap(True)
             date=label('','dim-label gl-note')
             cpu,gpu=label(),label()
-            fields=(title,date,cpu,gpu)
+            trace=Gtk.Expander(label='Sensor history')
+            trace.set_visible(bool(run.trace))
+            text=label('','monospace gl-note')
+            text.set_selectable(True)
+            note=label('Newest first · Temperatures in °C · Min % is the Quiet CPU minimum.','dim-label gl-note')
+            note.set_wrap(True)
+            scroll=Gtk.ScrolledWindow(min_content_height=170,hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+            scroll.set_child(text)
+            header=label('     s    EC  Intel CPU RPM    GPU GPU RPM  Min %','monospace gl-note')
+            trace.set_child(add(box(True,4),note,header,scroll))
+            trace.connect('notify::expanded',lambda exp,_,r=run,out=text:
+                          out.set_text(r.trace_text()) if exp.get_expanded() else None)
+            fields=(title,date,cpu,gpu,trace,text)
             if run is self.runs.current:
                 self.live_log=fields
             self.fill_run(run,fields)
-            listing.append(add(box(True,4,('card','gl-card')), *fields))
+            listing.append(add(box(True,4,('card','gl-card')), title,date,cpu,gpu,trace))
         if not self.runs.current and not self.runs.completed:
             listing.append(label('Your first trial or applied profile will appear here.'))
         self.log_list.set_child(listing)
 
     def fill_run(self,run,fields):
-        title,date,cpu,gpu=fields
+        title,date,cpu,gpu,trace,text=fields
+        if trace.get_expanded():
+            text.set_text(run.trace_text())
         title.set_text(('Live · ' if run is self.runs.current else '')+run.heading())
         date.set_text(f"{run.started[:19].replace('T',' ')}   ·   {run.samples:,} samples")
         cpu.set_text('CPU    '+run.summary(0))
@@ -882,6 +902,7 @@ class DragonBreath(Adw.Application):
         if self.tray:
             self.tray.update()
         self.state.set_text('Offline')
+        self.intel_label.set_text('')
         self.update_calibration({})
         if not self.closing and not self.win.get_visible():
             self.win.present()
@@ -932,7 +953,9 @@ class DragonBreath(Adw.Application):
         self.waiting=any(op!='read' for op in self.requests)
         if not s['active'] and not self.waiting:
             self.guard.release()
-        self.update_runs(s)
+        package=self.intel.read() if self.intel else None
+        self.intel_label.set_text(f'Package {package} °C' if package is not None else '')
+        self.update_runs(dict(s,intel=package))
         if old_floor!=s.get('quiet_floor'):
             self.sync()
         for i,(t,r,plot) in enumerate(self.metrics):

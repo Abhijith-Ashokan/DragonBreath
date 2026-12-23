@@ -29,9 +29,10 @@ def main():
         return popen([sys.executable, '-I', str(Path(__file__).with_name('demo.py'))], **kwargs)
 
     with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state), \
-            patch.object(gui, 'Tray'), patch.object(gui, 'SleepGuard'), \
+            patch.object(gui, 'Tray'), patch.object(gui, 'SleepGuard'), patch.object(gui, 'IntelPackage'), \
             patch.object(gui.subprocess, 'Popen', side_effect=simulator):
         app = gui.DragonBreath(False)
+        app.intel.read.return_value = 42
         app.do_activate()
         app.win.close.side_effect = app.close_window
         app.tray_status(True)
@@ -74,6 +75,7 @@ def main():
             assert app.runs.current is None
             runs = gui.RunHistory(state).completed
             assert [r.kind for r in runs] == ['apply', 'apply', 'test', 'apply']
+            assert all(row[2] == 42 for row in runs[1].trace)
             assert runs[1].samples >= 4 and runs[1].ranges['cr'][0] > 0
             app.quit_app()
             assert app.closing and process.wait(3) == 0

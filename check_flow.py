@@ -27,6 +27,25 @@ assert a.temps[0] and a.temps[1]
 assert a.policy()=='quiet-stop' and a.trial_label()=='Test 2 min'
 assert not a.sample['active'] and a.sample['original']
 a.history_mode()
+if '--spike' in sys.argv:
+    a.command('apply')
+    wait(lambda:a.sample.get('quiet_floor')==0)
+    wait(lambda:a.sample['cpu']==52,9)
+    assert a.sample['quiet_floor']==31 and a.sample['cr']>2200
+    wait(lambda:a.sample['cpu']==36,4)
+    assert a.sample['quiet_floor']==31 and 1600<a.sample['cr']<2100
+    wait(lambda:a.sample['quiet_floor']==0,70)
+    wait(lambda:a.sample['quiet_floor']==40,25)
+    wait(lambda:a.sample['cpu']==36,12)
+    assert a.sample['quiet_floor']==40 and 'Hold' in a.sample['quiet_reason']
+    wait(lambda:a.sample['quiet_floor']==31,35)
+    a.command('restore')
+    wait(lambda:a.sample['original'])
+    assert any(row[1]==52 and row[3]>2200 and row[6]==31 for row in a.runs.completed[0].trace)
+    assert all(row[2] is None for row in a.runs.completed[0].trace)
+    a.close_window()
+    print('Brief spike, fan stop, sustained heat and trace passed')
+    sys.exit(0)
 if '--calibrate' in sys.argv:
     a.command('calibrate')
     wait(lambda:a.sample['active']=='calibrate')

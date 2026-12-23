@@ -77,7 +77,8 @@ class FanStopTests(unittest.TestCase):
 
     def test_hotter_steps_override_direct_start(self):
         self.apply()
-        self.assertEqual(self.advance(temp=51)['quiet_floor'],40)
+        self.assertEqual(self.advance(temp=51)['quiet_floor'],31)
+        self.assertEqual(self.io.mem[0x73],40)
         self.assertEqual(self.advance(temp=58)['quiet_floor'],47)
         self.assertEqual(self.advance(temp=86)['quiet_floor'],75)
         self.assertEqual(self.advance(30,temp=48)['quiet_floor'],75)
@@ -132,10 +133,10 @@ class FanStopTests(unittest.TestCase):
             self.x.start(dict(command('apply','fixed'),cpu=c.CPU))
         self.restored()
 
-    def test_explain_52_degree_spike_at_idle(self):
+    def test_explain_sustained_52_degree_hold(self):
         self.x.restore()
         self.x.request(command('apply'),True)
-        self.assertIn('above 50 °C',self.advance(temp=52)['quiet_reason'])
+        self.assertIn('above 50 °C',self.advance(3,temp=52)['quiet_reason'])
         self.assertIn('30 s left',self.advance(temp=38)['quiet_reason'])
         self.assertIn('1 s left',self.advance(29,temp=38)['quiet_reason'])
         self.assertEqual(self.advance(temp=38)['quiet_floor'],31)

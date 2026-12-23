@@ -2,20 +2,26 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.5 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.6 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.5
+## New in v0.4.6
 
-**Quiet** now opens with **Allow fan stop** checked. After **Connect → Enable controls**, choose **Apply profile** and confirm. Both Quiet variants can run without a timed trial. Uncheck **Allow fan stop** for continuous airflow until you quit the app. Launching DragonBreath alone leaves fan control unchanged.
+Quiet no longer adds a 30-second hold at 40% for an isolated jump to 51–57 °C. Both Quiet variants keep the original firmware fan curve. The fan may still briefly reach about 2,400 RPM. Three warm samples in five seconds trigger the usual hold, and readings above 57 °C activate higher cooling immediately. See [Quiet timing](docs/guide.md#brief-temperature-spikes).
+
+Open **Run history → Sensor history** to compare embedded-controller and Intel CPU temperatures, the requested minimum and actual fan speeds. The latest 180 samples per run stay on this computer. The Intel reading is optional and used only for comparison.
+
+## Applying Quiet
+
+**Quiet** opens with **Allow fan stop** checked. After **Connect → Enable controls**, choose **Apply profile** and confirm. Both Quiet variants can run without a timed trial. Uncheck **Allow fan stop** for continuous airflow until you quit the app. Launching DragonBreath alone leaves fan control unchanged.
 
 From an applied fixed profile, click **Quiet** and confirm to switch. DragonBreath verifies restoration of Automatic before applying Quiet. The original start limits and live rotation checks still apply. Steady, Performance and custom curves still need a matching trial.
 
-A brief temperature rise can hold the fan at a higher speed. Quiet with fan stop now shows the threshold and a countdown during that hold.
+When a hold is active, Quiet with fan stop shows the threshold and the time remaining.
 
 ## Tray and run history
 
@@ -41,7 +47,7 @@ Live calibration makes experimental controller writes below the usual idle reque
 
 On a laptop where fan stop has yet to be verified, try the optional **Test 2 min** at idle to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
 
-Continuous Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. Quiet holds each higher step for 30 seconds after the temperature drops back to its breakpoint or lower. RPM depends on the laptop.
+Continuous Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. After sustained heating, Quiet holds higher steps for 30 seconds after the temperature drops back to the corresponding breakpoint or lower. RPM depends on the laptop.
 
 For continuous Quiet, clear **Allow fan stop**. The optional **Test 90 s** checks for stable idle rotation. The trial restores Automatic first, so a change of speed at the end is expected. Read [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing.
 
@@ -83,7 +89,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.5_all.deb
+sudo apt install ./gl63-fans_0.4.6_all.deb
 dragonbreath --demo
 ```
 
@@ -129,6 +135,7 @@ Run from the checkout with the GUI dependencies installed. These checks use simu
 /usr/bin/python3 check_flow.py
 /usr/bin/python3 check_flow.py --quiet
 /usr/bin/python3 check_flow.py --fan-stop
+/usr/bin/python3 check_flow.py --spike
 /usr/bin/python3 check_flow.py --calibrate
 /usr/bin/python3 check_background.py
 dbus-run-session -- /usr/bin/python3 check_tray.py
@@ -139,6 +146,7 @@ The flow test uses stand-in widgets. The tray integration test needs a working s
 
 ## Technical references
 
+- [Linux coretemp documentation](https://docs.kernel.org/hwmon/coretemp.html)
 - [ISW device profiles](https://github.com/YoyPa/isw/blob/master/etc/isw.conf) and [monitoring implementation](https://github.com/YoyPa/isw/blob/master/isw)
 - [GL63 firmware discussion](https://github.com/MControlSuite/msi-ec/pull/758) and [community EC mode mapping](https://github.com/MControlSuite/msi-ec/blob/main/msi-ec.c)
 - [Linux ec_sys driver and write warning](https://codebrowser.dev/linux/linux/drivers/acpi/ec_sys.c.html)

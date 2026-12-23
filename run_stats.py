@@ -1,4 +1,4 @@
-"""One summary per controller-confirmed run. Never opens a device."""
+"""Local run history and optional Intel temperature readings. No EC access."""
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 import json
@@ -9,13 +9,55 @@ import time
 from preferences import atomic_text
 
 LIMIT = 50
+TRACE_LIMIT = 180
+TRACE_KEYS = ('cpu', 'intel', 'cr', 'gpu', 'gr', 'quiet_floor')
 CHANNELS = ('cpu', 'gpu', 'cr', 'gr')
 KINDS = {'test': 'Trial', 'apply': 'Applied', 'boost': 'Boost'}
+
+
+class IntelPackage:
+    """Optional Linux coretemp comparison. Never used to control either fan."""
+    def __init__(self, base='/sys/class/hwmon'):
+        self.base = Path(base)
+        self.source = None
+        self.retry_after = 0
+
+    def discover(self):
+        for hwmon in self.base.glob('hwmon*'):
+            try:
+                if (hwmon/'name').read_text().strip() != 'coretemp':
+                    continue
+                for label in hwmon.glob('temp*_label'):
+                    if label.read_text().strip() == 'Package id 0':
+                        return label.with_name(label.name.replace('_label', '_input'))
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def read(self):
+        try:
+            if self.source is None:
+                if time.monotonic() < self.retry_after:
+                    return None
+                self.retry_after = time.monotonic() + 30
+                self.source = self.discover()
+                if self.source is None:
+                    return None
+            milli = int(self.source.read_text().strip())
+            if 0 <= milli <= 110000:
+                return round(milli / 1000)
+        except (OSError, ValueError):
+            self.source = None
+        return None
 
 
 def valid(key, value):
     if type(value) is not int:
         return False
+    if key == 'quiet_floor':
+        return 0 <= value <= 100
+    if key == 'intel':
+        return 0 <= value <= 110
     if key in ('cpu', 'gpu'):
         return 10 <= value <= 110
     return value == 0 or 400 <= value <= 12000
@@ -30,14 +72,26 @@ class Run:
     samples: int = 0
     ranges: dict = field(default_factory=dict)
     interrupted: bool = False
+    trace: list = field(default_factory=list)
 
     def observe(self, sample):
         self.samples += 1
+        self.trace.append([self.seconds] + [sample[key] if valid(key, sample.get(key)) else None
+                                            for key in TRACE_KEYS])
+        del self.trace[:-TRACE_LIMIT]
         for key in CHANNELS:
             value = sample.get(key)
             if valid(key, value):
                 low, high = self.ranges.get(key, (value, value))
                 self.ranges[key] = [min(low, value), max(high, value)]
+
+    def trace_text(self):
+        lines = []
+        for elapsed, *values in reversed(self.trace):
+            cells = ['—' if v is None else str(v) for v in values]
+            lines.append(f'{elapsed:>6} {cells[0]:>5} {cells[1]:>6} {cells[2]:>7} '
+                         f'{cells[3]:>6} {cells[4]:>7} {cells[5]:>6}')
+        return '\n'.join(lines)
 
     def span(self, key):
         if key not in self.ranges:
@@ -63,6 +117,13 @@ class Run:
                 and type(self.interrupted) is bool and isinstance(self.ranges, dict)):
             raise ValueError('Invalid run')
         datetime.fromisoformat(self.started)
+        if not isinstance(self.trace, list) or len(self.trace) > TRACE_LIMIT:
+            raise ValueError('Invalid history length')
+        for row in self.trace:
+            if (not isinstance(row, list) or len(row) != 1 + len(TRACE_KEYS)
+                    or type(row[0]) is not int or not 0 <= row[0] <= self.seconds
+                    or any(v is not None and not valid(k, v) for k, v in zip(TRACE_KEYS, row[1:]))):
+                raise ValueError('Invalid sensor history')
         for key, pair in self.ranges.items():
             low, high = pair
             if key not in CHANNELS or not valid(key, low) or not valid(key, high) or low > high:
@@ -79,7 +140,7 @@ class RunHistory:
         self.writable = True
         try:
             if self.path.exists():
-                if self.path.stat().st_size > 131072:
+                if self.path.stat().st_size > 1048576:
                     raise ValueError('Oversized history')
                 rows = json.loads(self.path.read_text(encoding='utf-8'))
                 if not isinstance(rows, list) or len(rows) > LIMIT:

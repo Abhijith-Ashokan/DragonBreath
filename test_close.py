@@ -37,6 +37,9 @@ class CloseTests(unittest.TestCase):
         ctx=patch.dict('os.environ', XDG_STATE_HOME=tmp.name)
         ctx.start()
         self.addCleanup(ctx.stop)
+        intel=patch.object(gui,'IntelPackage')
+        intel.start().return_value.read.return_value=None
+        self.addCleanup(intel.stop)
         self.a=gui.DragonBreath(False)
         self.a.win=MagicMock()
         self.a.win.close.side_effect=self.a.close_window

@@ -68,6 +68,8 @@ QUIET_TRIAL = 90
 QUIET_IDLE = 31
 QUIET_CPU = (QUIET_IDLE,) + CPU[1:]
 DOWN_DELAY = 30
+WARM_WINDOW = 5
+WARM_SAMPLES = 3
 
 
 def quiet_curve(floor):
@@ -93,6 +95,8 @@ class QuietPolicy:
         self.last_sample = None
         self.confirmed = False
         self.deadlines = {}
+        self.warm_times = []
+        self.brief_warmth = False
         self.idle_since = None
         self.window = []
         self.proven = False
@@ -131,9 +135,25 @@ class QuietPolicy:
         return ''
 
     def thermal_floor(self, temp, now, minimum):
+        # The EC already has a 40% step above 50 °C. Only filter the extra
+        # software hold. Never lower the stored curve or filter safety inputs.
+        self.warm_times = [t for t in self.warm_times if now - t <= WARM_WINDOW]
+        mild = CPU_T[0] < temp <= CPU_T[1]
+        if mild and (not self.warm_times or now - self.warm_times[-1] >= 0.5):
+            self.warm_times.append(now)
+        self.brief_warmth = mild and len(self.warm_times) < WARM_SAMPLES
         floor = minimum
         for threshold, speed in zip(CPU_T, CPU[1:]):
             if temp > threshold:
+                if speed == CPU[1] and self.brief_warmth:
+                    # Do not extend an existing timer on a stray warm reading.
+                    # Never drop a running 40% minimum while still above 50 °C.
+                    deadline = self.deadlines.get(speed)
+                    if deadline is not None and now >= deadline:
+                        del self.deadlines[speed]
+                    if self.floor >= speed:
+                        floor = max(floor, speed)
+                    continue
                 self.deadlines[speed] = None
             elif speed in self.deadlines:
                 if self.deadlines[speed] is None:
@@ -152,6 +172,8 @@ class QuietPolicy:
         self.floor = self.thermal_floor(temp, now, QUIET_IDLE if self.confirmed else CPU[1])
         if not self.confirmed:
             self.reason = 'Confirming rotation'
+        elif self.brief_warmth and self.floor == QUIET_IDLE:
+            self.reason = 'Above 50 °C · firmware step available'
         elif self.floor == QUIET_IDLE:
             self.reason = 'Continuous idle'
         else:
@@ -254,6 +276,8 @@ class FanStopPolicy(QuietPolicy):
                            f'Hold after exceeding {threshold} °C · {math.ceil(end-now)} s left')
         elif not self.confirmed:
             self.reason = 'Checking direct start'
+        elif self.brief_warmth:
+            self.reason = 'Above 50 °C · firmware step available'
         elif now - self.run_since < RUN_MINIMUM:
             self.reason = f'Minimum run · {math.ceil(RUN_MINIMUM-(now-self.run_since))} s left'
         elif self.cool_since is None:

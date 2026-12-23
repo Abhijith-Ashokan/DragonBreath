@@ -72,7 +72,8 @@ class QuietController(unittest.TestCase):
             s=self.sample(t,36+t%15,1859)
             self.assertEqual(s['quiet_floor'],31)
         self.assertEqual(self.io.log,saved)
-        self.assertEqual(self.sample(3700,51)['quiet_floor'],40)
+        self.assertEqual(self.sample(3700,51)['quiet_floor'],31)
+        self.assertEqual(self.io.mem[0x73],40)
         self.assertEqual(self.sample(3701,61)['quiet_floor'],47)
         for t in range(3702,3732):
             self.assertEqual(self.sample(t)['quiet_floor'],47)

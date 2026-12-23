@@ -38,7 +38,12 @@ class Sim(Dummy):
         t=time.monotonic()
         boost=self.mem[0x98]&128
         auto=self.mem[0xf4]==core.AUTO
-        if self.record and (self.record['kind']=='calibrate' or self.record.get('policy')=='quiet-stop'):
+        if (not auto and self.record and self.record['kind']=='apply'
+                and self.record.get('policy')=='quiet-stop'):
+            # Model the EC stepping to 40% on its own for a brief burst.
+            age = (t-self.start) % 160
+            self.mem[0x68] = 52 if 5 <= age < 6.5 or 78 <= age < 86 else 36
+        elif self.record and (self.record['kind']=='calibrate' or self.record.get('policy')=='quiet-stop'):
             self.mem[0x68]=round(39+2*math.sin(t/6))
         elif auto:
             self.mem[0x68]=round(41+3*math.sin(t/6))

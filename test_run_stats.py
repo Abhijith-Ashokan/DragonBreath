@@ -91,3 +91,64 @@ class RunTests(unittest.TestCase):
             self.send('')
             self.assertTrue(self.runs.error)
             self.assertEqual(path.read_text(),invalid)
+
+    def test_trace_bounded_and_roundtrip(self):
+        from run_stats import TRACE_LIMIT
+        self.send(cpu=70, cr=3400)
+        for _ in range(TRACE_LIMIT):
+            self.send(cpu=52, intel=54, cr=2411, quiet_floor=31)
+        self.send('')
+        run=RunHistory(self.base).completed[0]
+        self.assertEqual(run.ranges['cpu'],[52,70])
+        self.assertEqual(len(run.trace),TRACE_LIMIT)
+        self.assertEqual(run.trace[-1][1:], [52,54,2411,33,0,31])
+        self.assertEqual(len(run.trace_text().splitlines()),TRACE_LIMIT)
+
+    def test_trace_unavailable_and_legacy(self):
+        import json
+        self.send(intel=None,cr=0,quiet_floor=0)
+        self.send(intel=255,cr=1850,quiet_floor=31)
+        self.send('')
+        path=self.runs.path
+        run=RunHistory(self.base).completed[0]
+        self.assertEqual(run.trace_text().splitlines()[0].split()[2:4],['—','1850'])
+        self.assertEqual(run.trace[0][-1],0)
+        data=json.loads(path.read_text())
+        data[0].pop('trace')
+        path.write_text(json.dumps(data))
+        loaded=RunHistory(self.base)
+        self.assertFalse(loaded.error)
+        self.assertEqual(loaded.completed[0].trace,[])
+        self.assertEqual(loaded.completed[0].ranges,run.ranges)
+
+    def test_malformed_trace_does_not_replace_history(self):
+        import json
+        self.send()
+        self.send('')
+        path=self.runs.path
+        data=json.loads(path.read_text())
+        data[0]['trace']=[[0,'xx',None,0,30,0,0]]
+        path.write_text(json.dumps(data))
+        self.assertFalse(RunHistory(self.base).writable)
+
+    def test_package_detection_is_optional_and_specific(self):
+        from run_stats import IntelPackage
+        from pathlib import Path
+        root=Path(self.base)
+        self.assertIsNone(IntelPackage(root).read())
+        for n,name in enumerate(('acpitz','coretemp')):
+            chip=root/f'hwmon{n}'
+            chip.mkdir()
+            (chip/'name').write_text(name+'\n')
+            (chip/'temp1_label').write_text('Core 0')
+            (chip/'temp1_input').write_text('68000')
+            (chip/'temp2_label').write_text('Package id 0\n')
+            (chip/'temp2_input').write_text('36000' if n else '70000')
+        sensor=IntelPackage(root)
+        self.assertEqual(sensor.read(),36)
+        (chip/'temp2_input').write_text('52000')
+        self.assertEqual(sensor.read(),52)
+        (chip/'temp2_input').write_text('unavailable')
+        self.assertIsNone(sensor.read())
+        (chip/'temp2_input').unlink()
+        self.assertIsNone(IntelPackage(root).read())

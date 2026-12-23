@@ -32,7 +32,18 @@ Calibration clears previous trial approval. Fixed profiles need a new **Test 30 
 - From Automatic, choose **Connect → Enable controls → Quiet → Apply profile** and confirm. For continuous airflow, uncheck **Allow fan stop** before applying.
 - From an applied fixed profile such as Steady or Performance, click **Quiet** and confirm the switch. DragonBreath first restores Automatic and verifies the original tables, then starts a new Quiet run. It checks the usual start conditions again, including CPU below 70 °C and GPU below 65 °C. If those checks fail it does not apply Quiet.
 - During a trial, calibration or boost, end that operation before applying Quiet. Use **Restore original** before changing the fan-stop checkbox on an applied Quiet profile.
-- When the CPU exceeds 50 °C, the 40% step remains active for 30 seconds after the CPU returns to 50 °C or lower. The dashboard counts down the remaining hold time. A fresh rise above 50 °C resets this timer.
+
+### Brief temperature spikes
+
+The embedded controller (EC) can request 40% as soon as the CPU exceeds 50 °C. DragonBreath filters only the additional time it asks the fan to stay at that speed. This applies to both Quiet variants. There is no change to the stored temperature steps, startup checks, minimum run time, fan-stop conditions or GPU curve.
+
+| EC CPU reading | How Quiet responds |
+|---|---|
+| One or two isolated 51–57 °C readings | Keeps the firmware step available. Skips starting or restarting the extra 40% hold. |
+| Three readings at 51–57 °C within five seconds | Holds at least 40% for 30 seconds after the temperature returns to 50 °C or lower. Readings must be at least half a second apart to count. |
+| Above 57 °C | Immediately requests the higher step and uses the usual cooldown timers. |
+
+For example, after a short rise from 36 °C to 52 °C and back, the fan can briefly speed up, then return to the 31% running request. If the fan started from rest, it still needs to finish the minimum run and cool interval before stopping. Try **Apply profile** in the default Quiet demo to see a short burst after five seconds and a longer one after 78 seconds.
 
 ### Optional continuous airflow trial
 
@@ -45,7 +56,7 @@ Calibration clears previous trial approval. Fixed profiles need a new **Test 30 
 | Starting a test or applied session | At least 40% until rotation is confirmed for three seconds |
 | CPU at or below 50 °C after startup and any holds | 31% continuously |
 | CPU rises above 50 °C | At least 40%, then the higher stored steps as temperature rises |
-| CPU returns to or below a breakpoint | Keep that step for 30 continuous seconds before lowering it |
+| CPU returns to or below a breakpoint | A 30-second hold applies after sustained warmth or a reading above 57 °C |
 
 The 31% setting is a request. The helper confirms 1,600–6,500 RPM for three seconds during startup and gives up if rotation remains unconfirmed at eight seconds. After startup, RPM outside 1,400–6,500 or a polling gap over three seconds triggers a restoration attempt. The app does not repeatedly restart a stalling fan.
 
@@ -66,7 +77,7 @@ The default Quiet setting requests 31% directly from rest without the usual 40% 
 |---|---|
 | Stopped below 46 °C | Allow the fan to remain off |
 | Reaches 46–50 °C | Start directly at 31% |
-| Above 50 °C | Allow higher steps immediately, with the usual 30-second step-down delay |
+| Above 50 °C | Allow higher steps immediately. See [brief temperature spikes](#brief-temperature-spikes) for hold timing |
 | Running between 42 and 45 °C | Keep running |
 | At or below 41 °C for 30 consecutive seconds and running for at least 60 seconds | Release the idle request to 0% and allow the fan to coast to a stop |
 
@@ -109,7 +120,9 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 During a trial or applied session the cards show **Run min–max** for each chip and fan. Open **Run history** from the footer or the ☰ menu to compare profile names, start times, elapsed time, sample counts, temperatures and speeds. Each application starts a new record, even when reusing the same profile. Cooler Boost gets its own entry. Automatic monitoring, calibration and edited previews stay separate.
 
 - The ranges span all accepted samples in that run, independently of the 60-sample graph. Polling is roughly once per second and can miss brief peaks. A stopped fan counts as 0 RPM. A dash indicates missing valid observations. Values outside 10–110 °C or outside 400–12,000 RPM except zero are excluded from the respective range.
-- The last 50 summaries are saved locally when runs end, under `$XDG_STATE_HOME/dragonbreath/runs.json` (normally `~/.local/state/dragonbreath/runs.json`). Demo results are temporary. To clear history, quit and remove that file. No individual sample logs are saved.
+- Expand **Sensor history** for a time-aligned view of the last 180 samples of each new run, newest first. The first column is elapsed seconds. **EC** shows the CPU temperature used by DragonBreath. **Intel** is the CPU package temperature from the Linux [coretemp](https://docs.kernel.org/hwmon/coretemp.html) driver, if available. The **Min %** column shows DragonBreath’s CPU minimum for Quiet. The other columns show actual CPU RPM, GPU temperature and GPU RPM.
+- The CPU card also shows the Intel package temperature during live monitoring. The package and EC sensors can update at different times. A single disagreement does not establish a sensor fault. Compare several peaks and nearby samples. The Intel reading never changes a fan request. It is absent in demo mode.
+- The last 50 summaries and their sample histories are saved locally when runs end, under `$XDG_STATE_HOME/dragonbreath/runs.json` (normally `~/.local/state/dragonbreath/runs.json`). Demo results are temporary. To clear history, quit and remove that file. Older summaries remain readable without sample history.
 - The label **Trial** records a measurement session, including early cancellation. Only the helper can approve a trial. A disconnected run is marked interrupted. An abrupt app crash can lose the current record. History never authorizes or reapplies a profile.
 
 ## Recovery
