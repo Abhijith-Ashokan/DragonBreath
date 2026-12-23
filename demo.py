@@ -1,0 +1,41 @@
+"""Simulated EC for the offline UI and tests. No device file is used."""
+import math
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import controller as core
+
+class Dummy:
+    def __init__(self):
+        self.mem=bytearray(256)
+        self.record=None
+        self.log=[]
+        for a,b in [(0xa0,core.FW),(0x6a,core.CPU_T),(0x82,core.GPU_T),(0x72,core.CPU),
+                    (0x8a,core.GPU),(0xf4,[core.AUTO]),(0x98,[6]),(0x68,[41]),(0x80,[38])]:
+            self.mem[a:a+len(b)]=bytes(b)
+    def get(self,a,n=1):
+        return bytes(self.mem[a:a+n])
+    def put(self,a,v):
+        self.log.append((a,v))
+        self.mem[a]=v
+    def saved(self):
+        return self.record
+    def save(self,data):
+        self.record=data
+    def rpm(self,a,r):
+        self.mem[a:a+2]=(int(478000/r) if r else 0).to_bytes(2,'big')
+
+class Sim(Dummy):
+    def get(self,a,n=1):
+        t=time.monotonic()
+        boost=self.mem[0x98]&128
+        auto=self.mem[0xf4]==core.AUTO
+        self.mem[0x68]=round(43+5*math.sin(t/6))
+        self.mem[0x80]=round(39+2*math.cos(t/9))
+        speed=40 if auto and self.mem[0x68]>41 else self.mem[0x72]
+        self.rpm(0xcc,5850 if boost else speed*57)
+        self.rpm(0xca,5680 if boost else self.mem[0x8a]*55)
+        return super().get(a,n)
+if __name__=='__main__':
+    core.serve(core.Controller(Sim()),True)

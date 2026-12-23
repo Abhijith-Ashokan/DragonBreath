@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=DragonBreath Fan Control
+GenericName=GL63 Fan Control
+Comment=Monitor and test fan curves on the MSI GL63 8RC
+Icon=io.github.gl63.DragonBreath
+Exec=dragonbreath
+Terminal=false
+Categories=System;Monitor;
+Keywords=MSI;GL63;fan;cooling;RPM;
+Actions=Demo;
+
+[Desktop Action Demo]
+Name=Try simulation
+Exec=dragonbreath --demo

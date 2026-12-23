@@ -1,0 +1,381 @@
+#!/usr/bin/python3 -I
+"""Unprivileged GNOME frontend."""
+import collections
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+import gi
+gi.require_version('Gtk','4.0')
+gi.require_version('Adw','1')
+gi.require_version('Gdk','4.0')
+gi.require_foreign('cairo')
+from gi.repository import Adw, Gtk, Gdk, GLib, Gio
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE))
+import controller as core
+from plots import draw
+
+CSS=b"""
+.gl-body {padding: 18px 22px 22px;}
+.gl-card {padding: 16px 18px;}
+.gl-kicker {font-size: 11px; font-weight: 800; letter-spacing: 1.1px;}
+.gl-number {font-size: 30px; font-weight: 750; font-feature-settings: "tnum";}
+.gl-rpm {font-size: 20px; font-weight: 650; font-feature-settings: "tnum";}
+.gl-chip {border-radius: 12px; padding: 5px 11px; background: alpha(@window_fg_color,0.08); font-weight: 600;}
+.gl-action {background: #b43445; color: white; font-weight: 700;}
+.gl-action:hover {background: #cc4656;}
+.gl-action:disabled {background: alpha(@window_fg_color,0.08);color: alpha(@window_fg_color,0.5);}
+.gl-name {font-size: 19px; font-weight: bold;}
+.gl-pct {font-weight: 650; font-feature-settings: "tnum";}
+.gl-note {font-size: 12px;}
+.gl-tab {padding: 4px 13px;}
+.gl-wrap {padding: 10px 12px; border-radius: 10px; background: alpha(@window_fg_color,0.055);}
+"""
+PROFILES={'Quiet':[list(core.CPU),list(core.GPU)],
+          'Steady':[[40,40,47,54,61,68,75],list(core.GPU)],
+          'Performance':[[42,49,56,65,75,86,100],[53,57,65,72,80,90,100]]}
+def box(vertical=False,space=8,styles=()):
+    return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
+                   spacing=space,css_classes=list(styles))
+def label(txt='',style='',expand=False):
+    return Gtk.Label(label=txt,xalign=0,hexpand=expand,css_classes=style.split())
+def button(txt,cb,style=''):
+    w=Gtk.Button(label=txt,css_classes=style.split(),valign=Gtk.Align.CENTER)
+    w.connect('clicked',lambda *_:cb())
+    return w
+def add(container,*items):
+    for w in items:
+        container.append(w)
+    return container
+
+class DragonBreath(Adw.Application):
+    def __init__(self,demo=False):
+        super().__init__(application_id='io.github.gl63.DragonBreath'+('Demo' if demo else ''),
+                         flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.demo=demo
+        self.win=self.proc=self.sample=None
+        self.control=self.closing=self.waiting=False
+        self.hist=[collections.deque(maxlen=60) for _ in range(2)]
+        self.selected=0
+        self.values=[list(core.CPU),list(core.GPU)]
+        self.last=0
+
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        css=Gtk.CssProvider()
+        if hasattr(css,'load_from_string'):
+            css.load_from_string(CSS.decode())
+        else:
+            css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(),css,800)
+        self.win=Adw.ApplicationWindow(application=self,title='DragonBreath • GL63 Fan Control',
+                                        default_width=820,default_height=745)
+        self.win.connect('close-request',self.close_window)
+        shell=box(True,0)
+        head=Adw.HeaderBar()
+        head.set_title_widget(Adw.WindowTitle(title='DragonBreath',subtitle='MSI GL63 8RC   ·   16P6EMS1.104'))
+        self.connectbtn=button('Connect',self.connect_device)
+        head.pack_start(self.connectbtn)
+        self.unlock=button('Enable controls',self.authorize,'suggested-action')
+        head.pack_end(self.unlock)
+        self.state=label('Demo' if self.demo else 'Offline','gl-chip')
+        title=add(box(),label('Cooling overview','gl-name',True),self.state)
+        self.cards=box(False,14)
+        self.cards.set_homogeneous(True)
+        self.metrics=[]
+        for i,name in enumerate(('CPU    /    INTEL CORE i7','GPU    /    GTX 1050')):
+            card=box(True,4,('card','gl-card'))
+            t=label('— °C','gl-number',True)
+            r=label('— RPM','gl-rpm')
+            plot=Gtk.DrawingArea(content_height=46,hexpand=True)
+            plot.set_draw_func(self.render,i)
+            self.metrics.append((t,r,plot))
+            add(card,label(name,'gl-kicker dim-label'),add(box(),t,r),plot,
+                label('Fan speed   ·   last 60 samples','dim-label gl-note'))
+            self.cards.append(card)
+        self.message=label('','gl-note gl-wrap',True)
+        self.message.set_wrap(True)
+        self.message.set_selectable(True)
+        self.choose=box()
+        self.presets=[]
+        for name in PROFILES:
+            b=button(name,lambda n=name:self.preset(n),'gl-tab')
+            self.presets.append(b)
+            self.choose.append(b)
+        self.tab=Gtk.ToggleButton(label='CPU')
+        self.tab2=Gtk.ToggleButton(label='GPU')
+        self.tab2.set_group(self.tab)
+        self.tab.set_active(True)
+        self.tab.connect('toggled',self.switch,0)
+        self.tab2.connect('toggled',self.switch,1)
+        tabs=add(box(False,0,('linked',)),self.tab,self.tab2)
+        row=add(box(),label('Fan curves','title-3',True),self.choose,tabs)
+        self.description=label('','gl-note dim-label')
+        self.description.set_wrap(True)
+        self.plot=Gtk.DrawingArea(content_height=80,hexpand=True)
+        self.plot.set_draw_func(self.render,2)
+        self.knobs=box(False,4)
+        self.knobs.set_homogeneous(True)
+        self.scales=[]
+        for j in range(7):
+            col=box(True,2)
+            cap=label('','gl-note dim-label')
+            pct=label('','gl-pct')
+            cap.set_xalign(.5)
+            pct.set_xalign(.5)
+            scale=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,0,100,1)
+            scale.set_draw_value(False)
+            scale.set_round_digits(0)
+            scale.set_hexpand(True)
+            scale.connect('value-changed',self.slide,j)
+            self.scales.append((scale,cap,pct))
+            self.knobs.append(add(col,cap,scale,pct))
+        self.editor=add(box(True,8,('card','gl-card')),row,self.description,self.plot,self.knobs)
+        self.boost=button('Cooler Boost · 60 s',lambda:self.ask('boost'))
+        self.restore=button('Restore original',lambda:self.command('restore'))
+        self.trial=button('Test 30 s',lambda:self.ask('test'),'gl-action')
+        self.apply=button('Apply until close',lambda:self.ask('apply'),'suggested-action')
+        actions=add(box(),self.boost,self.restore,label('',expand=True),self.trial,self.apply)
+        self.hint=label('','gl-note dim-label')
+        self.hint.set_wrap(True)
+        body=add(box(True,13,('gl-body',)),title,self.cards,self.message,self.editor,actions,self.hint)
+        scroll=Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                  vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,vexpand=True)
+        scroll.set_child(body)
+        self.win.set_content(add(shell,head,scroll))
+        self.sync()
+        self.refresh()
+        self.win.present()
+        GLib.timeout_add(1000,self.poll)
+        if self.demo:
+            self.launch(True)
+        else:
+            self.message.set_text('Connect to read fan speeds. Ubuntu will ask for administrator authentication.')
+
+    def render(self,area,ctx,w,h,i):
+        k=self.selected if i==2 else i
+        draw(ctx,w,h,self.values[k] if i==2 else self.hist[k],
+             'gpu' if k else 'cpu',Adw.StyleManager.get_default().get_dark(),i<2)
+
+    def sync(self):
+        self.updating=True
+        i=self.selected
+        temps=(core.CPU_T,core.GPU_T)[i]
+        floors=(core.CPU,core.GPU)[i]
+        for j,(scale,cap,pct) in enumerate(self.scales):
+            cap.set_text(('≤ '+str(temps[0]) if not j else '> '+str(temps[j-1]))+' °C')
+            scale.set_range(floors[j],100)
+            scale.set_value(self.values[i][j])
+            pct.set_text(str(self.values[i][j])+'%')
+            scale.set_tooltip_text('Idle fan off or ≥ '+str(floors[1])+'%' if j==0 else 'Minimum '+str(floors[j])+'%')
+        self.updating=False
+        self.plot.queue_draw()
+        self.refresh()
+
+    def slide(self,scale,j):
+        if self.updating:
+            return
+        vals=self.values[self.selected]
+        first=(core.CPU,core.GPU)[self.selected][1]
+        v=int(round(scale.get_value()))
+        if j==0 and v<first:
+            v=first if v>=first/2 else 0
+        vals[j]=v
+        for k in range(j):
+            vals[k]=min(v,vals[k])
+        for k in range(j+1,7):
+            vals[k]=max(v,vals[k])
+        self.sync()
+
+    def switch(self,tab,i):
+        if tab.get_active():
+            self.selected=i
+            self.sync()
+
+    def preset(self,name):
+        self.values=[x[:] for x in PROFILES[name]]
+        self.sync()
+
+    def refresh(self):
+        s=self.sample or {}
+        active=s.get('active')
+        preset=next((k for k,v in PROFILES.items() if v==self.values),'Custom')
+        self.description.set_text(preset+'   ·   '+{
+            'Quiet':'Stored curves with fan stop at idle.',
+            'Steady':'Keeps the CPU at 40% through the first step. GPU stays on its stored curve.',
+            'Performance':'Both fans run at idle and rise to 100% at the top step.',
+            'Custom':'Edited speeds. The next steps rise automatically when needed.'}[preset])
+        ok=bool(s and self.control and not self.waiting)
+        ready=bool(ok and not active and not s['pending'] and s['original'] and
+                   s['mode']==core.AUTO and not s['boost'] and 10<=s['cpu']<70 and 10<=s['gpu']<65)
+        self.connectbtn.set_visible(not self.demo)
+        self.connectbtn.set_sensitive(not self.proc)
+        self.unlock.set_visible(not self.demo and not self.control)
+        self.unlock.set_sensitive(bool(self.sample and not self.waiting))
+        self.trial.set_sensitive(ready)
+        self.boost.set_sensitive(ready)
+        self.apply.set_sensitive(bool(ready and s.get('approved')==self.values))
+        self.restore.set_sensitive(bool(ok and (active or s['pending'])))
+        self.restore.set_label('Stop boost' if active=='boost' else 'Restore original')
+        self.choose.set_sensitive(not active and not self.waiting)
+        self.knobs.set_sensitive(not active and not self.waiting)
+        self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+
+              'Presets update both curves. Editing is local. Test the exact curve before applying it.')
+
+    def confirm(self,title,body,ok,callback):
+        d=Adw.MessageDialog.new(self.win,title,body)
+        d.add_response('no','Cancel')
+        d.add_response('yes',ok)
+        d.set_default_response('no')
+        d.set_close_response('no')
+        d.set_response_appearance('yes',Adw.ResponseAppearance.SUGGESTED)
+        d.connect('response',lambda dialog,r:callback() if r=='yes' else None)
+        d.present()
+
+    def connect_device(self):
+        self.launch(False)
+
+    def authorize(self):
+        self.confirm('Enable manual controls?',
+            'DragonBreath will restart its helper with administrator approval. Manual control uses experimental EC writes. '
+            'Close other fan tools. Keep the laptop awake and attended. A crash or power loss can interrupt recovery. '
+            'Authorizing alone leaves the fan settings unchanged.',
+            'Enable controls',lambda:self.launch(True))
+
+    def ask(self,op):
+        msg={'test':'Run this curve for 30 seconds, then restore Automatic?',
+             'apply':'Use this tested curve until you close DragonBreath?',
+             'boost':'Run Cooler Boost for up to 60 seconds?'}[op]
+        detail=('Simulation only.' if self.demo else
+             'This changes the embedded controller. Stay nearby and stop if cooling behaves unexpectedly. '
+             'Restoration after an interruption cannot be guaranteed.')
+        if op!='boost':
+            detail+='\n\nCPU %   '+'  '.join(map(str,self.values[0]))+'\nGPU %   '+'  '.join(map(str,self.values[1]))
+        self.confirm(msg,detail,'Start',lambda:self.command(op))
+
+    def launch(self,control):
+        old=self.proc
+        self.proc=None
+        self.sample=None
+        self.waiting=False
+        self.control=control
+        self.state.set_text('Connecting…')
+        self.message.set_text('Opening simulation…' if self.demo else 'Waiting for the Ubuntu authentication prompt…')
+        if old:
+            old.stdin.close()
+        args=(['/usr/bin/python3','-I',str(HERE/'demo.py')] if self.demo else
+              ['/usr/bin/pkexec','--disable-internal-agent','/usr/lib/gl63-fans/controller.py',
+               'control' if control else 'monitor'])
+        try:
+            p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
+        except OSError as err:
+            self.disconnect(str(err))
+            return
+        self.proc=p
+        self.last=time.monotonic()
+        threading.Thread(target=self.read_loop,args=(p,),daemon=True).start()
+        self.command('read')
+        self.refresh()
+
+    def read_loop(self,p):
+        try:
+            for line in p.stdout:
+                GLib.idle_add(self.receive,p,json.loads(line))
+            msg=p.stderr.read().decode(errors='replace').strip()
+        except Exception as e:
+            msg=str(e)
+        p.wait()
+        GLib.idle_add(self.ended,p,msg)
+
+    def ended(self,p,msg):
+        if p is self.proc:
+            self.disconnect(msg or 'Session ended. Reconnect to check the controller.')
+
+    def disconnect(self,msg):
+        if self.proc:
+            self.proc.stdin.close()
+        self.proc=self.sample=None
+        self.waiting=self.control=False
+        self.state.set_text('Offline')
+        self.message.set_text(msg+' If a change was interrupted, run sudo gl63-fans-restore.')
+        for i,(t,r,plot) in enumerate(self.metrics):
+            t.set_text('— °C')
+            r.set_text('— RPM')
+            self.hist[i].clear()
+            plot.queue_draw()
+        self.refresh()
+
+    def command(self,op):
+        if not self.proc or (self.waiting and not self.sample):
+            return
+        req={'op':op}
+        if op in ('test','apply'):
+            req.update(cpu=self.values[0],gpu=self.values[1])
+        try:
+            self.proc.stdin.write(json.dumps(req).encode()+b'\n')
+            if op!='read':
+                self.waiting=True
+                self.refresh()
+        except (OSError,ValueError):
+            self.disconnect('Controller connection lost.')
+
+    def receive(self,p,s):
+        if self.proc is not p:
+            return
+        self.last=time.monotonic()
+        self.sample=s
+        self.waiting=False
+        for i,(t,r,plot) in enumerate(self.metrics):
+            t.set_text(str(s[('cpu','gpu')[i]])+' °C')
+            rpm=s[('cr','gr')[i]]
+            r.set_text(f'{rpm:,} RPM')
+            self.hist[i].append(rpm)
+            plot.queue_draw()
+        state={'test':'Trial','apply':'Manual','boost':'Cooler Boost'}.get(s['active'])
+        if not state:
+            state='Cooler Boost' if s['boost'] else ('Automatic' if s['mode']==core.AUTO else 'External mode')
+        if s['remaining']:
+            state+=f" · {s['remaining']} s"
+        self.state.set_text(('Demo   /   ' if self.demo else '')+state)
+        info=s['notice']
+        if not info:
+            if s['active']:
+                info='Stay nearby. Restore original settings before suspend or shutdown.'
+            elif not s['original'] or s['mode']!=core.AUTO or s['boost']:
+                info='Manual control requires the original tables, Automatic mode and Cooler Boost off.'
+            elif not (10<=s['cpu']<70 and 10<=s['gpu']<65):
+                info='Let the laptop cool. Start below 70 °C CPU and 65 °C GPU with valid readings.'
+            elif not self.control:
+                info='Read-only monitoring. Enable controls to run a trial.'
+            else:
+                info='Choose Steady to test a constant CPU fan speed at idle.'
+        self.message.set_text(info)
+        self.refresh()
+
+    def poll(self):
+        if self.proc and self.sample and not self.waiting:
+            self.command('read')
+        if self.proc and self.sample and time.monotonic()-self.last>5:
+            self.disconnect('Fan data stopped updating.')
+        return not self.closing
+
+    def close_window(self,*args):
+        self.closing=True
+        if self.proc:
+            self.proc.stdin.close()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        return False
+
+if __name__=='__main__':
+    if os.geteuid()==0:
+        sys.exit('Launch DragonBreath from your regular desktop account.')
+    sys.exit(DragonBreath('--demo' in sys.argv).run([sys.argv[0]]))
