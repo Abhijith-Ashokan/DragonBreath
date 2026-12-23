@@ -8,7 +8,7 @@ app="$stage/usr/lib/$pkg"
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$app"
 cat > "$stage/DEBIAN/control" <<'META'
 Package: gl63-fans
-Version: 0.2.1
+Version: 0.3.0
 Architecture: all
 Maintainer: DragonBreath local build <local@localhost>
 Section: utils
@@ -21,7 +21,14 @@ META
 install -m 755 dragonbreath.py controller.py "$app/"
 install -m 644 demo.py plots.py preferences.py tray.py "$app/"
 install -Dm 644 README.md "$stage/usr/share/doc/$pkg/README.md"
-install -Dm 644 dragonbreath.svg "$stage/usr/share/icons/hicolor/scalable/apps/io.github.gl63.DragonBreath.svg"
+install -Dm 644 docs/guide.md "$stage/usr/share/doc/$pkg/docs/guide.md"
+install -m 644 docs/*.png "$stage/usr/share/doc/$pkg/docs/"
+install -Dm 644 icons/dragonbreath-128.png "$stage/usr/share/doc/$pkg/icons/dragonbreath-128.png"
+for size in 32 48 128 256; do
+    install -Dm 644 "icons/dragonbreath-$size.png" \
+        "$stage/usr/share/icons/hicolor/${size}x${size}/apps/io.github.gl63.DragonBreath.png"
+done
+install -Dm 644 icons/dragonbreath-48.png "$app/dragonbreath.png"
 install -Dm 644 io.github.gl63.DragonBreath.desktop "$stage/usr/share/applications/io.github.gl63.DragonBreath.desktop"
 cat > "$stage/usr/bin/gl63-fans" <<'LAUNCH'
 #!/bin/sh
@@ -34,4 +41,4 @@ RESTORE
 ln -s gl63-fans "$stage/usr/bin/dragonbreath"
 chmod 755 "$stage/usr/bin/"*
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zxz --build "$stage" gl63-fans_0.2.1_all.deb
+dpkg-deb --root-owner-group -Zxz --build "$stage" gl63-fans_0.3.0_all.deb

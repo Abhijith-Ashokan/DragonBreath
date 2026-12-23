@@ -1,96 +1,102 @@
+<p align="center"><img src="icons/dragonbreath-128.png" width="92" alt="DragonBreath dragon icon"></p>
+
 # DragonBreath
 
-A native GTK4 fan monitor and experimental fan controller for the MSI GL63 8RC on Linux. Watch both fans, compare automatic cooling with a steady idle profile, and try a custom curve for 30 seconds.
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.3.0 · GTK4 and Libadwaita
 
-> **Hardware support** — GL63 8RC · MS-16P6 · 16P6EMS1.104 only. The offline demo works without this hardware. Do not copy the register map to a different laptop.
+Watch the CPU and GPU fans independently, see when they stop, and try a different idle speed for 30 seconds. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
-## Desktop features in 0.2.1
+> [!WARNING]
+> **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-- **Profiles** saves both fan curves under one name. Use **Load** to put a saved pair in the editor and **Remove** to delete it. Loading a profile never changes the fans. The app stores up to 40 entries in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles are temporary.
-- **Temperature history** switches both charts between RPM and temperature. Each view retains 60 samples per chip in memory. Temperature charts span 0–100 °C.
-- **×** hides the dashboard when a tray is available. Read-only monitoring continues. During manual control, the app requests restoration of any changes it made and waits for the helper to confirm a switch back to read-only monitoring before hiding. Unresolved recovery keeps the window visible. With no tray, or in demo mode, closing exits.
-- **To tray** remains a shortcut for connected read-only monitoring. Reopen from the panel icon, **Show DragonBreath** or the app launcher. On GNOME the tray usually comes from an AppIndicator extension. If the tray disappears, the window reopens.
-- **Quit DragonBreath** in the header or tray menu exits completely. You can also press **Ctrl+Q** in the main window.
-- **Open at login** is optional. It creates a user autostart entry at `~/.config/autostart/io.github.gl63.DragonBreath.desktop` or the equivalent XDG path. It opens the disconnected dashboard and leaves firmware in charge. Authorization and manual fan control always require a separate action.
-- The compact layout highlights the current preset and lines up curve points with their sliders.
+## Edit a curve
 
-## Validation status
+Drag a point vertically to change the requested fan speed at a fixed temperature step. The percentage follows the point. The editor keeps speeds at or above the stored profile and adjusts adjacent points to keep the curve from dropping. **Fine tune** opens individual sliders.
 
-**Experimental 0.2.1**
+**CPU · Steady** keeps a 40% request across the first two steps to reduce idle cycling.
 
-DragonBreath is an independent GNOME utility. MSI has not validated it. The GL63’s observed readouts match the community profile. On the earlier build, one GL63 completed a live RPM check and held about 2,400 RPM during an attended idle trial with the 40% CPU setting. Long-term cooling, load behavior and real-world recovery remain unverified. Keep original cooling in use if those risks are unacceptable.
+![Steady CPU fan requests from 40 to 75 percent](docs/steady-cpu.png)
 
-The 0.2.1 checks cover the controller simulator, saved profiles, login entries, tray message formats and the application flow with stand-in widgets. The 0.2.0 tray icon and hide action were confirmed on Ubuntu. The updated close and quit behavior has been tested with simulated hardware and stand-in widgets. Live desktop verification is still pending.
+**GPU · Stored profile** allows the fan to stop at low temperatures.
+
+![GPU fan requests from zero to 83 percent](docs/stored-gpu.png)
+
+These previews use the v0.3 chart renderer. Points represent discrete steps. The connecting line helps you follow the curve.
+
+| Action | Control |
+|---|---|
+| Select a point | Focus the chart and press ← or → |
+| Adjust a speed | ↑ or ↓ for one percentage point, Shift for five |
+| Cancel a drag | Esc before releasing the pointer |
+| Save both curves | Profiles → enter a name → Save |
+| Check cooling without opening the window | Connect, then open the tray icon menu |
+| Exit completely | Ctrl+Q or Quit DragonBreath |
+
+At idle, a nonzero request starts at 40% for CPU or 53% for GPU. Editing and loading profiles only change the preview. The app requires a successful trial of the same pair before **Apply until close** becomes available.
 
 ## Install on Ubuntu
 
-Upgrading? Restore Automatic and fully quit the previous version before installing this package. The Debian package remains `gl63-fans` to preserve the existing launcher command and recovery path. Both `dragonbreath` and `gl63-fans` launch the renamed app.
+If upgrading from Glide or an earlier DragonBreath version, restore Automatic and choose **Quit** first. The package name remains `gl63-fans` so updates install in place.
 
-To build locally, install Git and dpkg if needed, then run
+### Build from this repository
 
 ```bash
+sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.2.1_all.deb
+sudo apt install ./gl63-fans_0.3.0_all.deb
 dragonbreath --demo
 ```
 
-The installer puts the Python sources in `/usr/lib/gl63-fans`. No startup service, automatic profile loading, kernel rebuild, bootloader change or persistent write permission is installed. Close the simulation when you are ready for a live session. It uses synthetic data and requires no authentication. To run the demo from source without installing DragonBreath, use `/usr/bin/python3 -I dragonbreath.py --demo` from the extracted folder with the GTK dependencies installed.
+If you already have the Debian package, run the last two commands from its directory. The package installs the app, its source, a separate administrator helper and the [user guide](docs/guide.md). It adds no boot service. The optional **Open at login** setting starts the dashboard disconnected.
 
-## First live session
+### Run without installing
 
-1. Open **DragonBreath Fan Control** in the app grid or run `gl63-fans` as your normal desktop user. Click **Connect**. GNOME requests authentication for a separate, read-only helper that loads ec_sys if necessary. Only the helper uses administrator privileges.
-2. Compare temperatures with your independent sensors. Watch a full ramp-down and restart. In Automatic, try the physical Cooler Boost button briefly and switch it back off. Both RPM readings should rise. If either is implausible, stay in read-only mode. The charts show the last 60 samples, scaled separately from zero to at least 6,000 RPM.
-3. For an optional live trial, close other fan utilities and leave the laptop awake, idle, on a hard surface, with clear vents. Do not start a GPU job, suspend or shut down during a trial. **Enable controls** restarts the helper with a separate request for administrator authorization. This action alone does not write the EC. Ubuntu may reuse a recent authorization.
-4. Choose **Steady**. Check both tabs. **Test 30 s** asks before applying the shown curve. It selects Advanced mode for both fans. The CPU idle request is 40%, matching the first running step. The stored GPU table remains unchanged, although its behavior in Advanced can differ from Automatic. Percentages are controller requests, not measured RPM. Check that CPU RPM stabilizes, then wait for the verified return to Automatic. A successful readback cannot establish that the cooling behavior is safe under heavy load.
-5. If the result was satisfactory, **Apply until close** can reapply that exact tested pair in this session. Keep it attended. **Restore original** stops a test or a session early and checks the restored bytes. Verify the Automatic label before closing. If another program or the physical switch changes modes, check the hardware state.
-
-## Curves and limits
-
-Presets replace the editor values for both fans. CPU and GPU tabs select which table you edit. Changes stay in memory and require a new trial. Idle snaps to off or at least the first nonzero stored step. Every point must be at least its stored value. The editor keeps speeds nondecreasing. Thresholds stay fixed. A point above a threshold applies until the next threshold according to the community profile. Actual firmware behavior can differ.
-
-| Preset | CPU requests in % | GPU requests in % |
-|---|---|---|
-| Quiet | 0, 40, 47, 54, 61, 68, 75 | 0, 53, 59, 65, 71, 77, 83 |
-| Steady | 40, 40, 47, 54, 61, 68, 75 | 0, 53, 59, 65, 71, 77, 83 |
-| Performance | 42, 49, 56, 65, 75, 86, 100 | 53, 57, 65, 72, 80, 90, 100 |
-
-**Quiet** uses the stored table in Advanced mode. **Restore original** returns to the original Automatic policy. The two can behave differently. CPU breakpoints are 50, 57, 64, 71, 78 and 85 °C. GPU breakpoints are 55, 60, 65, 70, 75 and 80 °C.
-
-**Cooler Boost** is a separate, confirmed 60-second test. Stop it early with **Stop boost**. The app preserves other bits at that address. The physical button remains the preferred option when available.
-
-### What the helper checks
-
-- The product, board, exact firmware and temperature tables must match. Writes start only from the two original curves in Automatic, with boost off, plausible temperatures, CPU below 70 °C and GPU below 65 °C. A sleeping GPU may report an invalid temperature and block control.
-- The kernel write gate must start disabled. The helper opens it briefly around individual changes, checks readback and attempts to turn it off immediately. It never writes temperature breakpoints or battery settings. Do not enable kernel write support yourself. If kernel policy blocks the operation, keep monitoring only.
-- It attempts restoration on close, pipe loss, a missed heartbeat of about four seconds, an unexpected fan mode, invalid sensors, CPU at 80 °C, GPU at 75 °C or about eight seconds without a plausible RPM when rotation is expected. These conservative app cutoffs are design choices, not MSI limits. Automatic takes over before the upper steps under high load. They are not a substitute for firmware protections.
-- Deliberate trial, boost and apply actions are distinct. There is no guarantee of restoration after a hard crash, power loss, sleep, kernel fault, forced process termination or EC refusal. The controller may ignore requested speeds. Do not leave an experimental curve running unattended.
-
-## Recovery
-
-If **Restore original** fails, quit DragonBreath and run
+For an offline demo from a source checkout, install the GUI dependencies and launch as your regular user.
 
 ```bash
-sudo gl63-fans-restore
+sudo apt install python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-4.0 gir1.2-adw-1
+/usr/bin/python3 -I dragonbreath.py --demo
 ```
 
-This checks the root-owned recovery record in `/var/lib/gl63-fans/restore.json`. It only attempts to reverse a recorded DragonBreath change. It cannot reset arbitrary third-party changes. If no record exists, no EC changes are made. An unexpected table stops recovery to avoid overwriting unknown values. If the helper reports a lock, quit the other session first. If restoration fails, stop heavy workloads. If cooling is inadequate, use the physical Cooler Boost button if it works, then shut down and seek hardware support. Avoid guessing EC values. Keep the recovery record and package until resolved.
+## Monitor the laptop
 
-If connection fails, check `modinfo ec_sys` and `sudo cat /sys/module/ec_sys/parameters/write_support` after Connect. The parameter normally reads N when idle. A missing debugfs endpoint or policy restriction can prevent operation. Do not disable system security features for this program.
+Launch **DragonBreath Fan Control** or run `dragonbreath`. Choose **Connect** to authorize the read-only helper. The dashboard keeps the last 60 samples in memory. Toggle between RPM and temperature history. The tray menu shows CPU and GPU temperatures and RPM from the same readings. GNOME needs a StatusNotifier host such as Ubuntu’s AppIndicator extension.
 
-To uninstall, switch off **Open at login**, restore and verify Automatic, quit DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.
+With a tray available, **×** hides the window. An active manual session must return to read-only monitoring first. **Show DragonBreath** brings the dashboard back.
 
-## Audit and rebuild
+### Ubuntu screenshots · v0.2
 
-From the source folder run `/usr/bin/python3 -m unittest -v` and `./build.sh`. Building uses dpkg-deb. The application needs system Python, GTK4, Libadwaita 1.2+, PyGObject, Cairo, pkexec and kmod. Only the installed root-owned helper is used for live access. No hardware writes run in the test suite. The application has no network operations or telemetry.
+The earlier dashboard on a GL63 8RC, before the v0.3 editor and icon update.
 
-### Reference material
+| Connected · temperature history | Disconnected · curve editor |
+|---|---|
+| ![CPU and GPU temperatures in read-only monitoring](docs/dashboard-v02.png) | ![Offline editor with the Quiet preset selected](docs/editor-v02.png) |
 
-- [ISW device tables and register definitions](https://github.com/YoyPa/isw/blob/master/etc/isw.conf) and [monitoring implementation](https://github.com/YoyPa/isw/blob/master/isw)
-- [GL63 community report and closed proposal](https://github.com/MControlSuite/msi-ec/pull/758) and [community EC mode mapping](https://github.com/MControlSuite/msi-ec/blob/main/msi-ec.c)
+## Manual control and recovery
+
+**Enable controls** authorizes a separate session. Keep the laptop awake and attended. Use **Test 30 s** while idle and verify that Automatic returns. Confirm the readings before applying the curve for a longer session. The firmware may ignore or round speed requests. Power loss, a crash or a failed controller write can interrupt restoration.
+
+If **Restore original** fails, quit and run `sudo gl63-fans-restore`. The recovery command only reverses recorded changes made by this app. See [recovery instructions](docs/guide.md#recovery).
+
+## Verification
+
+On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.3 changes have simulator and chart-rendering coverage. Native v0.3 panel behavior and sustained cooling under load still need verification. DragonBreath is an independent project with no MSI endorsement.
+
+Run from the checkout with the GUI dependencies installed. These checks use simulated hardware.
+
+```bash
+/usr/bin/python3 -m unittest -v
+/usr/bin/python3 check_flow.py
+dbus-run-session -- /usr/bin/python3 check_tray.py
+/usr/bin/python3 render_charts.py
+```
+
+The flow test uses stand-in widgets. The tray integration test needs a working session bus. The final command regenerates the two curve previews.
+
+## Technical references
+
+- [ISW device profiles](https://github.com/YoyPa/isw/blob/master/etc/isw.conf) and [monitoring implementation](https://github.com/YoyPa/isw/blob/master/isw)
+- [GL63 firmware discussion](https://github.com/MControlSuite/msi-ec/pull/758) and [community EC mode mapping](https://github.com/MControlSuite/msi-ec/blob/main/msi-ec.c)
 - [Linux ec_sys driver and write warning](https://codebrowser.dev/linux/linux/drivers/acpi/ec_sys.c.html)
-
-On a Linux host with D-Bus installed, run `dbus-run-session -- /usr/bin/python3 check_tray.py` to test registration against a temporary watcher. This does not require the MSI hardware.
-
-For the optional 30-second workflow test, run `/usr/bin/python3 check_flow.py`. It exercises the real GLib event loop, pipes and simulator with stand-in widgets. It does not render the native window.

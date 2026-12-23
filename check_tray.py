@@ -36,6 +36,10 @@ def run():
     assert props['Menu']==MENU and props['Title']=='DragonBreath'
     tree=call(MENU,BAR,'GetLayout',V('(iias)',(0,-1,[])))
     assert tree[1][2][0][1]['label']=='Show DragonBreath'
+    t.update({'cpu':42,'gpu':35,'cr':2402,'gr':0})
+    labels=call(MENU,BAR,'GetGroupProperties',V('(aias)',([3,4],[])))[0]
+    assert '2,402 RPM' in labels[0][1]['label']
+    assert '35 °C' in labels[1][1]['label']
     call(MENU,BAR,'Event',V('(isvu)',(1,'clicked',V('i',0),0)))
     call(PATH,ITEM,'Activate',V('(ii)',(0,0)))
     assert events[1:]==['shown','shown']

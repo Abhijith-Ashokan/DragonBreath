@@ -18,16 +18,16 @@ from gi.repository import Adw, Gtk, Gdk, GLib, Gio
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import controller as core
-from plots import draw
+from plots import adjust, drag_values, draw_curve, draw_history, hit_test
 from preferences import Preferences
 from tray import Tray
 
 CSS=b"""
-.gl-body {padding: 12px 16px 16px;}
-.gl-card {padding: 12px 14px;}
+.gl-body {padding: 8px 14px 12px;}
+.gl-card {padding: 10px 12px;}
 .gl-kicker {font-size: 11px; font-weight: 800; letter-spacing: 1.1px;}
-.gl-number {font-size: 30px; font-weight: 750; font-feature-settings: "tnum";}
-.gl-rpm {font-size: 20px; font-weight: 650; font-feature-settings: "tnum";}
+.gl-number {font-size: 26px; font-weight: 750; font-feature-settings: "tnum";}
+.gl-rpm {font-size: 18px; font-weight: 650; font-feature-settings: "tnum";}
 .gl-chip {border-radius: 12px; padding: 5px 11px; background: alpha(@window_fg_color,0.08); font-weight: 600;}
 .gl-action {background: #b43445; color: white; font-weight: 700;}
 .gl-action:hover {background: #cc4656;}
@@ -35,8 +35,8 @@ CSS=b"""
 .gl-name {font-size: 19px; font-weight: bold;}
 .gl-pct {font-weight: 650; font-feature-settings: "tnum";}
 .gl-note {font-size: 12px;}
-.gl-tab {padding: 4px 13px;}
-.gl-wrap {padding: 10px 12px; border-radius: 10px; background: alpha(@window_fg_color,0.055);}
+.gl-tab {padding: 4px 10px;}
+.gl-wrap {padding: 7px 10px; border-radius: 9px; background: alpha(@window_fg_color,0.055);}
 """
 PROFILES={'Quiet':[list(core.CPU),list(core.GPU)],
           'Steady':[[40,40,47,54,61,68,75],list(core.GPU)],
@@ -70,6 +70,9 @@ class DragonBreath(Adw.Application):
         self.tray_ready=False
         self.leaving=None
         self.force_exit=False
+        self.drag=None
+        self.hover=None
+        self.focus_step=0
         self.selected=0
         self.values=[list(core.CPU),list(core.GPU)]
         self.last=0
@@ -85,7 +88,7 @@ class DragonBreath(Adw.Application):
             css.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(),css,800)
         self.win=Adw.ApplicationWindow(application=self,title='DragonBreath • GL63 Fan Control',
-                                        default_width=820,default_height=682)
+                                        default_width=800,default_height=606)
         self.win.connect('close-request',self.close_window)
         quit_action=Gio.SimpleAction.new('quit',None)
         quit_action.connect('activate',lambda *_: self.quit_app())
@@ -94,7 +97,13 @@ class DragonBreath(Adw.Application):
         self.win.set_icon_name('io.github.gl63.DragonBreath')
         shell=box(True,0)
         head=Adw.HeaderBar()
-        head.set_title_widget(Adw.WindowTitle(title='DragonBreath',subtitle='MSI GL63 8RC   ·   16P6EMS1.104'))
+        icon=HERE/'dragonbreath.png'
+        if not icon.exists():
+            icon=HERE/'icons'/'dragonbreath-48.png'
+        logo=Gtk.Image.new_from_file(str(icon))
+        logo.set_pixel_size(30)
+        titlebar=Adw.WindowTitle(title='DragonBreath',subtitle='MSI GL63 8RC')
+        head.set_title_widget(add(box(False,7),logo,titlebar))
         self.connectbtn=button('Connect',self.connect_device)
         head.pack_start(self.connectbtn)
         self.unlock=button('Enable controls',self.authorize,'suggested-action')
@@ -110,15 +119,15 @@ class DragonBreath(Adw.Application):
         self.hidebtn.set_visible(False)
         head.pack_start(self.hidebtn)
         title=add(box(),label('Cooling overview','gl-name',True),self.history,self.state)
-        self.cards=box(False,14)
+        self.cards=box(False,10)
         self.cards.set_homogeneous(True)
         self.metrics=[]
         self.axes=[]
         for i,name in enumerate(('CPU    /    INTEL CORE i7','GPU    /    GTX 1050')):
-            card=box(True,4,('card','gl-card'))
+            card=box(True,2,('card','gl-card'))
             t=label('— °C','gl-number',True)
             r=label('— RPM','gl-rpm')
-            plot=Gtk.DrawingArea(content_height=46,hexpand=True)
+            plot=Gtk.DrawingArea(content_height=36,hexpand=True)
             plot.set_draw_func(self.render,i)
             self.metrics.append((t,r,plot))
             self.axes.append(label('Fan speed   ·   last 60 samples','dim-label gl-note'))
@@ -128,7 +137,7 @@ class DragonBreath(Adw.Application):
         self.message=label('','gl-note gl-wrap',True)
         self.message.set_wrap(True)
         self.message.set_selectable(True)
-        self.choose=box()
+        self.choose=box(False,5)
         self.presets=[]
         for name in PROFILES:
             b=button(name,lambda n=name:self.preset(n),'gl-tab')
@@ -145,7 +154,26 @@ class DragonBreath(Adw.Application):
         row=add(box(),label('Fan curves','title-3',True),self.library,self.choose,tabs)
         self.description=label('','gl-note dim-label')
         self.description.set_wrap(True)
-        self.plot=Gtk.DrawingArea(content_height=80,hexpand=True)
+        self.description.set_hexpand(True)
+        self.precise=Gtk.ToggleButton(label='Fine tune',valign=Gtk.Align.CENTER)
+        self.precise.connect('toggled',self.show_scales)
+        self.plot=Gtk.DrawingArea(content_height=142,hexpand=True,focusable=True)
+        self.plot.set_tooltip_text('Drag a point vertically. Use left and right to select a point, up and down to edit.')
+        drag=Gtk.GestureDrag.new()
+        drag.set_button(1)
+        drag.connect('drag-begin',self.begin_drag)
+        drag.connect('drag-update',self.move_drag)
+        drag.connect('drag-end',self.end_drag)
+        drag.connect('cancel',self.cancel_drag)
+        self.plot.add_controller(drag)
+        motion=Gtk.EventControllerMotion.new()
+        motion.connect('motion',self.rollover)
+        motion.connect('leave',self.leave_plot)
+        self.plot.add_controller(motion)
+        keys=Gtk.EventControllerKey.new()
+        keys.connect('key-pressed',self.key_step)
+        self.plot.add_controller(keys)
+        self.plot.connect('notify::has-focus',lambda *_: self.plot.queue_draw())
         self.plot.set_draw_func(self.render,2)
         self.knobs=box(False,4)
         self.knobs.set_homogeneous(True)
@@ -163,7 +191,9 @@ class DragonBreath(Adw.Application):
             scale.connect('value-changed',self.slide,j)
             self.scales.append((scale,cap,pct))
             self.knobs.append(add(col,cap,scale,pct))
-        self.editor=add(box(True,8,('card','gl-card')),row,self.description,self.plot,self.knobs)
+        self.knobs.set_visible(False)
+        details=add(box(),self.description,self.precise)
+        self.editor=add(box(True,4,('card','gl-card')),row,details,self.plot,self.knobs)
         self.boost=button('Cooler Boost · 60 s',lambda:self.ask('boost'))
         self.restore=button('Restore original',lambda:self.command('restore'))
         self.trial=button('Test 30 s',lambda:self.ask('test'),'gl-action')
@@ -178,7 +208,7 @@ class DragonBreath(Adw.Application):
         self.login.connect('toggled',self.login_changed)
         self.hint.set_hexpand(True)
         footer=add(box(),self.hint,self.login)
-        body=add(box(True,10,('gl-body',)),title,self.cards,self.message,self.editor,actions,footer)
+        body=add(box(True,8,('gl-body',)),title,self.cards,self.message,self.editor,actions,footer)
         scroll=Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                   vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,vexpand=True)
         scroll.set_child(body)
@@ -198,10 +228,90 @@ class DragonBreath(Adw.Application):
 
     def render(self,area,ctx,w,h,i):
         k=self.selected if i==2 else i
-        temp=i<2 and self.history.get_active()
-        series=self.values[k] if i==2 else (self.temps[k] if temp else self.hist[k])
-        draw(ctx,w,h,series,'gpu' if k else 'cpu',
-             Adw.StyleManager.get_default().get_dark(),i<2,temp)
+        dark=Adw.StyleManager.get_default().get_dark()
+        if i==2:
+            focus=self.drag[1] if self.drag else self.hover
+            if focus is None and self.plot.has_focus():
+                focus=self.focus_step
+            draw_curve(ctx,w,h,self.values[k],(core.CPU_T,core.GPU_T)[k],k,dark,focus)
+        else:
+            temp=self.history.get_active()
+            draw_history(ctx,w,h,self.temps[k] if temp else self.hist[k],k,dark,temp)
+
+    def show_scales(self,button):
+        self.knobs.set_visible(button.get_active())
+
+    def editable(self):
+        return not (self.waiting or self.leaving or (self.sample or {}).get('active'))
+
+    def hit(self,x,y):
+        return hit_test(self.plot.get_width(),self.plot.get_height(),self.values[self.selected],x,y)
+
+    def rollover(self,motion,x,y):
+        if not self.drag:
+            self.hover=self.hit(x,y)
+            self.plot.set_cursor_from_name('ns-resize' if self.hover is not None else 'default')
+            self.plot.queue_draw()
+
+    def leave_plot(self,*args):
+        self.hover=None
+        self.plot.queue_draw()
+
+    def begin_drag(self,gesture,x,y):
+        j=self.hit(x,y)
+        if j is None or not self.editable():
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self.plot.grab_focus()
+        self.focus_step=j
+        self.drag=(self.selected,j,self.values[self.selected][:],self.plot.get_height())
+
+    def move_drag(self,gesture,dx,dy):
+        if self.drag and self.editable():
+            i,j,start,h=self.drag
+            if self.selected==i:
+                self.values[i]=drag_values(start,(core.CPU,core.GPU)[i],j,dy,h)
+                self.sync()
+
+    def end_drag(self,gesture,dx,dy):
+        self.move_drag(gesture,dx,dy)
+        self.drag=None
+        self.leave_plot()
+
+    def cancel_drag(self,*args):
+        if self.drag:
+            i,j,start,h=self.drag
+            self.drag=None
+            if self.editable() and self.selected==i:
+                self.values[i]=start
+                self.sync()
+            self.leave_plot()
+
+    def key_step(self,keys,key,code,mods):
+        if not self.editable():
+            return False
+        if key==Gdk.KEY_Escape:
+            self.cancel_drag()
+            return True
+        if self.drag:
+            return False
+        self.hover=None
+        if key in (Gdk.KEY_Left,Gdk.KEY_Right):
+            self.focus_step=max(0,min(6,self.focus_step+(1 if key==Gdk.KEY_Right else -1)))
+            self.plot.queue_draw()
+            return True
+        if key not in (Gdk.KEY_Up,Gdk.KEY_Down):
+            return False
+        i,j=self.selected,self.focus_step
+        floors=(core.CPU,core.GPU)[i]
+        value=self.values[i][j]
+        value+= (1 if key==Gdk.KEY_Up else -1)*(5 if mods & Gdk.ModifierType.SHIFT_MASK else 1)
+        if j==0 and value<floors[1]:
+            value=floors[1] if key==Gdk.KEY_Up else 0
+        self.values[i]=adjust(self.values[i],floors,j,value)
+        self.sync()
+        return True
 
     def history_mode(self,*args):
         temp=self.history.get_active()
@@ -301,26 +411,21 @@ class DragonBreath(Adw.Application):
         self.refresh()
 
     def slide(self,scale,j):
-        if self.updating:
+        if self.updating or not self.editable():
             return
-        vals=self.values[self.selected]
-        first=(core.CPU,core.GPU)[self.selected][1]
-        v=int(round(scale.get_value()))
-        if j==0 and v<first:
-            v=first if v>=first/2 else 0
-        vals[j]=v
-        for k in range(j):
-            vals[k]=min(v,vals[k])
-        for k in range(j+1,7):
-            vals[k]=max(v,vals[k])
+        i=self.selected
+        self.values[i]=adjust(self.values[i],(core.CPU,core.GPU)[i],j,scale.get_value())
         self.sync()
 
     def switch(self,tab,i):
         if tab.get_active():
+            self.cancel_drag()
+            self.hover=None
             self.selected=i
             self.sync()
 
     def preset(self,name):
+        self.drag=None
         self.values=[x[:] for x in PROFILES[name]]
         self.sync()
 
@@ -354,9 +459,13 @@ class DragonBreath(Adw.Application):
         self.library.set_sensitive(not active and not self.waiting)
         self.hidebtn.set_sensitive(not self.control and self.sample is not None)
         self.hidebtn.set_tooltip_text('Minimize read-only monitoring to the system tray')
-        self.knobs.set_sensitive(not active and not self.waiting)
+        self.knobs.set_sensitive(self.editable())
+        self.plot.set_sensitive(self.editable())
+        if not self.editable():
+            self.drag=None
+            self.hover=None
         self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+
-              'Presets update both curves. Editing is local. Test the exact curve before applying it.')
+              'Drag points up or down. Test both curves before applying.')
 
     def confirm(self,title,body,ok,callback):
         d=Adw.MessageDialog.new(self.win,title,body)
@@ -395,6 +504,8 @@ class DragonBreath(Adw.Application):
         self.sample=None
         self.waiting=False
         self.control=control
+        if self.tray:
+            self.tray.update()
         self.state.set_text('Connecting…')
         self.message.set_text('Opening simulation…' if self.demo else 'Waiting for the Ubuntu authentication prompt…')
         if old:
@@ -435,6 +546,8 @@ class DragonBreath(Adw.Application):
         self.leaving=None
         self.force_exit=False
         self.win.set_sensitive(True)
+        if self.tray:
+            self.tray.update()
         self.state.set_text('Offline')
         if not self.closing and not self.win.get_visible():
             self.win.present()
@@ -475,6 +588,8 @@ class DragonBreath(Adw.Application):
             self.win.set_sensitive(True)
         self.last=time.monotonic()
         self.sample=s
+        if self.tray:
+            self.tray.update(s)
         self.waiting=False
         for i,(t,r,plot) in enumerate(self.metrics):
             t.set_text(str(s[('cpu','gpu')[i]])+' °C')

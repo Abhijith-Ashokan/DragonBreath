@@ -26,6 +26,10 @@ XML = """<node>
  <property name="TextDirection" type="s" access="read"/>
  <property name="Status" type="s" access="read"/>
  <property name="IconThemePath" type="as" access="read"/>
+ <signal name="ItemsPropertiesUpdated">
+  <arg type="a(ia{sv})" name="updatedProps"/>
+  <arg type="a(ias)" name="removedProps"/>
+ </signal>
  <method name="GetLayout">
   <arg type="i"/><arg type="i"/><arg type="as"/>
   <arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/>
@@ -44,6 +48,26 @@ XML = """<node>
 
 
 class Tray:
+    labels = ('CPU   ·   Offline', 'GPU   ·   Offline')
+
+    def update(self, sample=None):
+        # The menu uses the last helper sample and never opens hardware itself.
+        if sample is None:
+            labels = type(self).labels
+        else:
+            labels = tuple(f"{name}   ·   {sample[temp]} °C   ·   {sample[rpm]:,} RPM"
+                           for name, temp, rpm in (('CPU','cpu','cr'),('GPU','gpu','gr')))
+        changed = [(3+i, {'label':V('s', text)}) for i,text in enumerate(labels)
+                   if self.labels[i] != text]
+        self.labels = labels
+        if changed:
+            try:
+                self.bus.emit_signal(None,MENU,BAR,'ItemsPropertiesUpdated',
+                                     V('(a(ia{sv})a(ias))',(changed,[])))
+            except GLib.Error:
+                # The desktop bus may have closed during shutdown.
+                pass
+
     def __init__(self, present, availability, quit_app):
         self.quit_app = quit_app
         self.present = present
@@ -95,8 +119,9 @@ class Tray:
         args = params.unpack()
         answer = None
         root = {'children-display': V('s','submenu')}
-        entries = {i: {'label': V('s',title), 'enabled': V('b',True), 'visible': V('b',True)}
-                   for i,title in ((1,'Show DragonBreath'),(2,'Quit DragonBreath'))}
+        entries = {i: {'label':V('s',title), 'enabled':V('b',i in (1,2)), 'visible':V('b',True)}
+                   for i,title in ((1,'Show DragonBreath'),(3,self.labels[0]),(4,self.labels[1]),
+                                   (2,'Quit DragonBreath'))}
         props = {0:root, **entries}
         quit_requested = False
         if interface == ITEM:

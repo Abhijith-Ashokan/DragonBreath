@@ -63,3 +63,29 @@ class TrayTests(unittest.TestCase):
             self.send('Event',V('(isvu)',(2,'clicked',V('i',0),0)))
             idle.assert_called_once_with(self.tray.quit_app)
             self.tray.present.assert_not_called()
+
+    def test_live_labels_and_reset(self):
+        self.tray.bus=Mock()
+        status={'cpu':41,'gpu':35,'cr':2402,'gr':0}
+        self.tray.update(status)
+        signal=self.tray.bus.emit_signal.call_args.args
+        self.assertEqual(signal[3],'ItemsPropertiesUpdated')
+        self.assertEqual(signal[4].get_type_string(),'(a(ia{sv})a(ias))')
+        self.assertEqual(signal[4].unpack()[0][0][1]['label'],'CPU   ·   41 °C   ·   2,402 RPM')
+        self.tray.update(status)
+        self.tray.bus.emit_signal.assert_called_once()
+        self.tray.update(dict(status, gpu=39))
+        changes=self.tray.bus.emit_signal.call_args.args[4].unpack()[0]
+        self.assertEqual(changes,[(4,{'label':'GPU   ·   39 °C   ·   0 RPM'})])
+        rows=self.send('GetLayout',V('(iias)',(0,-1,[])))[1][2]
+        self.assertEqual([r[0] for r in rows],[1,3,4,2])
+        self.assertFalse(rows[1][1]['enabled'])
+        self.tray.update()
+        self.assertIn('Offline',self.send('GetProperty',V('(is)',(4,'label')))[0])
+
+    def test_readouts_do_not_trigger_actions(self):
+        with patch('tray.GLib.idle_add') as idle:
+            for index in (3,4):
+                self.send('Event',V('(isvu)',(index,'clicked',V('i',0),0)))
+            idle.assert_not_called()
+            self.tray.present.assert_not_called()

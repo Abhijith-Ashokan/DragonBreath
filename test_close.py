@@ -129,3 +129,51 @@ class CloseTests(unittest.TestCase):
         a.quit_app()
         self.assertTrue(a.closing)
         self.assertEqual(p.wait(2),0)
+
+    def test_drag_preview_never_writes(self):
+        from plots import point_xy
+        a=self.a
+        a.plot=MagicMock()
+        a.plot.get_width.return_value=760
+        a.plot.get_height.return_value=142
+        a.sync=MagicMock()
+        a.command=MagicMock()
+        g=MagicMock()
+        a.begin_drag(g,*point_xy(760,142,0,0))
+        a.move_drag(g,420,-35)
+        self.assertEqual(a.values[0][:2],[40,40])
+        a.cancel_drag()
+        self.assertEqual(a.values[0],list(gui.core.CPU))
+        a.begin_drag(g,*point_xy(760,142,0,0))
+        a.end_drag(g,0,-35)
+        self.assertEqual(a.values[0][:2],[40,40])
+        self.assertEqual(a.values[1],list(gui.core.GPU))
+        a.command.assert_not_called()
+
+    def test_drag_lock(self):
+        from plots import point_xy
+        a=self.a
+        a.plot=MagicMock()
+        a.plot.get_width.return_value=740
+        a.plot.get_height.return_value=142
+        g=MagicMock()
+        for active in ['test','apply','boost']:
+            a.sample={'active':active}
+            a.begin_drag(g,*point_xy(740,142,0,0))
+            self.assertIsNone(a.drag)
+            self.assertFalse(a.editable())
+
+    def test_keyboard(self):
+        a=self.a
+        a.sync=MagicMock()
+        a.plot=MagicMock()
+        with patch.object(gui,'Gdk') as keys:
+            keys.KEY_Left,keys.KEY_Right,keys.KEY_Up,keys.KEY_Down=range(4)
+            keys.ModifierType.SHIFT_MASK=1
+            a.key_step(None,2,0,0)
+            self.assertEqual(a.values[0][0],40)
+            a.key_step(None,3,0,0)
+            self.assertEqual(a.values[0][0],0)
+            a.key_step(None,1,0,0)
+            a.key_step(None,2,0,1)
+            self.assertEqual(a.values[0][1],45)
