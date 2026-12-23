@@ -1,14 +1,15 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+version=$(/usr/bin/python3 -c "from version import VERSION; print(VERSION)")
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 pkg=gl63-fans
 app="$stage/usr/lib/$pkg"
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$app"
-cat > "$stage/DEBIAN/control" <<'META'
+cat > "$stage/DEBIAN/control" <<META
 Package: gl63-fans
-Version: 0.4.3
+Version: $version
 Architecture: all
 Maintainer: DragonBreath local build <local@localhost>
 Section: utils
@@ -19,7 +20,7 @@ Description: DragonBreath fan control for MSI GL63 8RC with 16P6EMS1.104
  Contains an offline hardware simulator. No startup service.
 META
 install -m 755 dragonbreath.py controller.py "$app/"
-install -m 644 demo.py plots.py preferences.py tray.py "$app/"
+install -m 644 demo.py plots.py preferences.py tray.py run_stats.py sleep_guard.py version.py "$app/"
 install -Dm 644 README.md "$stage/usr/share/doc/$pkg/README.md"
 install -Dm 644 docs/guide.md "$stage/usr/share/doc/$pkg/docs/guide.md"
 install -m 644 docs/*.png "$stage/usr/share/doc/$pkg/docs/"
@@ -41,4 +42,4 @@ RESTORE
 ln -s gl63-fans "$stage/usr/bin/dragonbreath"
 chmod 755 "$stage/usr/bin/"*
 chmod 755 "$stage"
-dpkg-deb --root-owner-group -Zxz --build "$stage" gl63-fans_0.4.3_all.deb
+dpkg-deb --root-owner-group -Zxz --build "$stage" "gl63-fans_${version}_all.deb"

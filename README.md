@@ -2,18 +2,25 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.3 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.4 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
+## New in v0.4.4
+
+- The CPU and GPU cards show the lowest and highest temperatures and RPM sampled during the current run. **☰ → Run history** lists up to 50 completed runs on this computer. Each trial and each applied session gets a separate entry.
+- **×** and **To tray** keep an applied profile running when a tray host is available. The tray menu shows the active mode and live readings. Stay nearby and use **Restore original** or **Quit DragonBreath** to end control.
+- DragonBreath requests a short delay from logind to attempt restoration before sleep or shutdown. Restore manually first whenever possible. The app does not reapply a profile on wake.
+- Find the installed version under **☰ → About DragonBreath**. The app uses the newer Libadwaita dialogs when available.
+
 ## Calibrate the CPU fan at idle
 
 If the 40% CPU setting sounds too loud, **Calibrate CPU** measures how the spinning fan responds to lower idle requests. The two-minute test records median RPM and the measured range at each completed step. Several percentages may produce the same speed. Try `dragonbreath --demo` first.
 
-Live calibration makes experimental controller writes below the usual idle request. A fan can stall. Keep the laptop awake and attended, close heavy workloads and read the [calibration guide](docs/guide.md#cpu-fan-calibration) first. Results stay in this session. Calibration does not establish a reliable starting speed or unlock **Apply until close**.
+Live calibration makes experimental controller writes below the usual idle request. A fan can stall. Keep the laptop awake and attended, close heavy workloads and read the [calibration guide](docs/guide.md#cpu-fan-calibration) first. Results stay in this session. Calibration does not establish a reliable starting speed or unlock **Apply profile**.
 
 ## Choose a fan profile
 
@@ -24,11 +31,11 @@ Live calibration makes experimental controller writes below the usual idle reque
 | Steady | Requests at least 40% continuously | Original | 30 s |
 | Performance | Requests at least 42% | Starts at 53% | 30 s |
 
-**New in v0.4.3** · Choose **Quiet → Allow fan stop → Test 2 min** to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental and off by default. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
+Choose **Quiet → Allow fan stop → Test 2 min** to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental and off by default. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
 
 By default Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. Quiet holds each higher step for 30 seconds after the temperature drops back to its breakpoint or lower. RPM depends on the laptop.
 
-Choose **Quiet → Test 90 s** and stay at idle. The app checks whether the CPU fan maintains a stable lower speed before enabling **Apply until close**. The trial restores Automatic first, so a change of speed at the end is expected. Read [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing.
+Choose **Quiet → Test 90 s** and stay at idle. The app checks whether the CPU fan maintains a stable lower speed before enabling **Apply profile**. The trial restores Automatic first, so a change of speed at the end is expected. Read [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing.
 
 At 80 °C CPU or 75 °C GPU, an active profile or Cooler Boost now shows a warning and keeps its existing time limit. Reduce load if warned. Calibration retains its separate 50 °C limit.
 
@@ -55,7 +62,7 @@ These previews use the v0.3 chart renderer. Points represent discrete steps. The
 | Check cooling without opening the window | Connect, then open the tray icon menu |
 | Exit completely | Ctrl+Q or Quit DragonBreath |
 
-Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. Editing or loading a saved pair selects fixed curves and changes only the preview. Reselect Quiet for adaptive timing. The app requires a successful trial of the same pair and timing policy before **Apply until close** becomes available.
+Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. Editing or loading a saved pair selects fixed curves and changes only the preview. Reselect Quiet for adaptive timing. The app requires a successful trial of the same pair and timing policy before **Apply profile** becomes available.
 
 ## Install on Ubuntu
 
@@ -68,7 +75,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.3_all.deb
+sudo apt install ./gl63-fans_0.4.4_all.deb
 dragonbreath --demo
 ```
 
@@ -87,7 +94,7 @@ sudo apt install python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-4.0 gir1.2
 
 Launch **DragonBreath Fan Control** or run `dragonbreath`. Choose **Connect** to authorize the read-only helper. The dashboard keeps the last 60 samples in memory. Toggle between RPM and temperature history. The tray menu shows CPU and GPU temperatures and RPM from the same readings. GNOME needs a StatusNotifier host such as Ubuntu’s AppIndicator extension.
 
-With a tray available, **×** hides the window. An active manual session must return to read-only monitoring first. **Show DragonBreath** brings the dashboard back.
+With a tray available, **×** hides the window and keeps an applied profile and its recording active. Closing during a trial, calibration or temporary boost requests restoration first. **Show DragonBreath** brings the dashboard back. See [tray behavior and history](docs/guide.md#desktop-and-storage).
 
 ### Ubuntu screenshots · v0.2
 
@@ -105,7 +112,7 @@ If **Restore original** fails, quit and run `sudo gl63-fans-restore`. The recove
 
 ## Verification
 
-On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.4 Quiet timing, recovery and display logic have simulator coverage. A v0.4.0 trial on the same laptop showed about 2,370–2,390 RPM during the 40% hold. A short v0.4.1 calibration measured a median of 1,859 RPM at 31% after a running start. A v0.4.2 trial showed about 1,880 RPM during continuous Quiet. Direct starts from rest and automatic stops in v0.4.3 have only been tested in simulation. Sustained cooling under load still needs hardware verification. DragonBreath is an independent project with no MSI endorsement.
+On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.4 Quiet timing, recovery and display logic have simulator coverage. A v0.4.0 trial on the same laptop showed about 2,370–2,390 RPM during the 40% hold. A short v0.4.1 calibration measured a median of 1,859 RPM at 31% after a running start. A v0.4.2 trial showed about 1,880 RPM during continuous Quiet. An attended v0.4.3 fan-stop trial on this laptop reported a sampled startup peak of 2,025 RPM, running readings near 1,860 RPM and a return to zero. The v0.4.4 tray and power transitions still need live desktop verification. Sustained cooling under load still needs hardware verification. DragonBreath is an independent project with no MSI endorsement.
 
 Run from the checkout with the GUI dependencies installed. These checks use simulated hardware.
 
@@ -115,6 +122,7 @@ Run from the checkout with the GUI dependencies installed. These checks use simu
 /usr/bin/python3 check_flow.py --quiet
 /usr/bin/python3 check_flow.py --fan-stop
 /usr/bin/python3 check_flow.py --calibrate
+/usr/bin/python3 check_background.py
 dbus-run-session -- /usr/bin/python3 check_tray.py
 /usr/bin/python3 render_charts.py
 ```

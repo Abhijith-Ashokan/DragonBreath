@@ -6,7 +6,7 @@
 2. Compare temperatures with your independent sensors. Watch a full ramp-down and restart. In Automatic, try the physical Cooler Boost button briefly and switch it back off. Both RPM readings should rise. If either is implausible, stay in read-only mode. The charts show the last 60 samples, scaled separately from zero to at least 6,000 RPM.
 3. For an optional live trial, close other fan utilities and leave the laptop awake, idle, on a hard surface, with clear vents. Do not start a GPU job, suspend or shut down during a trial. **Enable controls** restarts the helper with a separate request for administrator authorization. This action alone does not write the EC. Ubuntu may reuse a recent authorization.
 4. Choose **Steady**. Check both tabs. **Test 30 s** asks before applying the shown curve. It selects Advanced mode for both fans. The CPU idle request is 40%, matching the first running step. The stored GPU table remains unchanged, although its behavior in Advanced can differ from Automatic. Percentages are controller requests, not measured RPM. Check that CPU RPM stabilizes, then wait for the verified return to Automatic. A successful readback cannot establish that the cooling behavior is safe under heavy load.
-5. If the result was satisfactory, **Apply until close** can reapply that exact tested pair and policy in this session. Keep it attended. **Restore original** stops a test or a session early and checks the restored bytes. Verify the Automatic label before closing. If another program or the physical switch changes modes, check the hardware state.
+5. If the result was satisfactory, **Apply profile** can reapply that exact tested pair and policy in this session. Keep it attended. **Cancel trial** ends a test early. **Restore original** ends an applied run and checks the restored bytes. Verify Automatic before sleep or shutdown. If another program or the physical switch changes modes, check the hardware state.
 
 ## CPU fan calibration
 
@@ -23,15 +23,15 @@ The helper requests **40 → 37 → 34 → 31 → 28 → 25%** in order. Each st
 
 Both chip temperatures must remain valid and below 50 °C. The helper allows up to six seconds for initial rotation. Once spinning, a CPU reading outside 1,200–6,000 RPM or a drop greater than 30% from the previous median ends calibration. A baseline below 1,800 RPM, a measured range wider than 10% of the median, or a median increase greater than 10% also stops progression. The time limit is 135 seconds and a gap over three seconds between samples aborts the test when polling resumes. The helper also attempts to restore Automatic on lost communication or changed settings. These are conservative application checks, not manufacturer specifications.
 
-**Apply until close** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request for fixed CPU curves. Calibration clears previous trial approval. Select your profile and let **Test 90 s** (continuous Quiet), **Test 2 min** (Quiet with fan stop) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
+**Apply profile** stays disabled after calibration. Its results never modify Quiet, saved curves or the 40% minimum running request for fixed CPU curves. Calibration clears previous trial approval. Select your profile and let **Test 90 s** (continuous Quiet), **Test 2 min** (Quiet with fan stop) or **Test 30 s** (fixed curves) finish and restore Automatic. Keep the same curve values and timing policy in the same control session. Stopping early, changing the curve or closing to the tray can leave Apply disabled.
 
 ## Adaptive Quiet
 
 Use **Quiet** for continuous CPU airflow at idle. Steady retains the higher 40% idle request. Both use the original GPU curve. For silence between cooling cycles, see [Allow fan stop](#allow-fan-stop).
 
 1. Try `dragonbreath --demo` first. Choose **Quiet → Test 90 s**. The simulation includes a brief rise above 57 °C followed by a cool interval.
-2. Follow the first live session precautions. Choose **Quiet → Test 90 s** at idle. Watch actual RPM separately from the graph of requested percentages. Stop with **Restore original** if cooling seems inadequate, the fan clicks, or it repeatedly starts and stops.
-3. At 90 seconds, check for **Automatic** and verified restoration. If the trial passed and the fan sounded steady, choose **Apply until close** with the same settings. The fan can change speed briefly at this transition. Keep DragonBreath open and attended. Closing to the tray ends manual control.
+2. Follow the first live session precautions. Choose **Quiet → Test 90 s** at idle. Watch actual RPM separately from the graph of requested percentages. Stop with **Cancel trial** if cooling seems inadequate, the fan clicks, or it repeatedly starts and stops.
+3. At 90 seconds, check for **Automatic** and verified restoration. If the trial passed and the fan sounded steady, choose **Apply profile** with the same settings. The fan can change speed briefly at this transition. Stay nearby. Closing to the tray keeps an applied profile running.
 
 | Observed condition | CPU request during Quiet |
 |---|---|
@@ -51,9 +51,9 @@ A steady request causes no repeated writes. The helper records the previous and 
 This optional Quiet setting requests 31% directly from rest without the usual 40% startup request. A fan that can keep spinning at 31% may have trouble starting there. The firmware may still use a faster startup pulse or start the fan on its own.
 
 1. Try `dragonbreath --demo` first. Choose **Quiet**, check **Allow fan stop** and click **Test 2 min**. This option starts unchecked each time the app launches.
-2. Before a live trial, follow the first live session precautions. Restore Automatic, enable controls and wait for CPU below 46 °C and GPU below 45 °C. Remain awake, present and at idle. Select **Restore original** if the fan struggles, clicks or repeatedly restarts.
+2. Before a live trial, follow the first live session precautions. Restore Automatic, enable controls and wait for CPU below 46 °C and GPU below 45 °C. Remain awake, present and at idle. Select **Cancel trial** if the fan struggles, clicks or repeatedly restarts.
 3. The test allows up to 35 seconds to establish three seconds at zero RPM. It requests one direct start at 31%, even on a cool laptop. It checks startup, stable running speed and a return to zero for at least three seconds at the end. The trial uses the same stability test as continuous Quiet. A failed trial cannot authorize the option.
-4. After two minutes verify **Automatic**. Check the displayed sampled startup peak and listen for a short surge. Polling can miss brief changes. If satisfied, choose **Apply until close** without changing the checkbox. If startup fails or is too noisy, uncheck **Allow fan stop** and run the continuous Quiet trial instead.
+4. After two minutes verify **Automatic**. Check the displayed sampled startup peak and listen for a short surge. Polling can miss brief changes. If satisfied, choose **Apply profile** without changing the checkbox. If startup fails or is too noisy, uncheck **Allow fan stop** and run the continuous Quiet trial instead.
 
 | Applied CPU condition | Requested behavior |
 |---|---|
@@ -63,7 +63,7 @@ This optional Quiet setting requests 31% directly from rest without the usual 40
 | Running between 42 and 45 °C | Keep running |
 | At or below 41 °C for 30 consecutive seconds and running for at least 60 seconds | Release the idle request to 0% and allow the fan to coast to a stop |
 
-The two timers overlap. Once started, a warm sample resets the cool interval. If the tachometer does not reach 1,600 RPM within five seconds or cannot confirm rotation within eight seconds, DragonBreath attempts to restore Automatic. The controller does not repeatedly pulse the fan to force a start. A request of 0% leaves the decision to stop with the firmware. Keep the dashboard open and attended.
+The two timers overlap. Once started, a warm sample resets the cool interval. If the tachometer does not reach 1,600 RPM within five seconds or cannot confirm rotation within eight seconds, DragonBreath attempts to restore Automatic. The controller does not repeatedly pulse the fan to force a start. A request of 0% leaves the decision to stop with the firmware. Stay nearby while the profile runs.
 
 ## Curves and limits
 
@@ -84,16 +84,26 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 - The product, board, exact firmware and temperature tables must match. Writes start only from the two original curves in Automatic, with boost off, plausible temperatures, CPU below 70 °C and GPU below 65 °C. A sleeping GPU may report an invalid temperature and block control.
 - The kernel write gate must start disabled. The helper opens it briefly around individual changes, checks readback and attempts to turn it off immediately. It never writes temperature breakpoints or battery settings. Do not enable kernel write support yourself. If kernel policy blocks the operation, keep monitoring only.
 - At 80 °C CPU or 75 °C GPU, valid readings trigger a high-temperature warning. Reduce load and check actual RPM. Heat alone no longer ends an active curve or clears Boost. Time limits, explicit stops, faults and recovery still take priority. A hot trial cannot authorize Apply. Calibration remains restricted to idle temperatures.
-- The helper attempts restoration on close, pipe loss, a missed heartbeat, unexpected settings, invalid temperatures or missing expected rotation. The 10–110 °C sensor plausibility range is solely for rejecting bad readings. It does not define safe operating temperatures. Keep firmware protections enabled.
+- The helper attempts restoration on quit, pipe loss, a missed heartbeat, unexpected settings, invalid temperatures or missing expected rotation. The 10–110 °C sensor plausibility range is solely for rejecting bad readings. It does not define safe operating temperatures. Keep firmware protections enabled.
 - Transient controller reads can be retried twice. The helper checks that the kernel write gate is closed before reporting recovery and clearing its record. If the gate is open, it refuses to overwrite an unknown session. Stop other controller tools and resolve the gate state before retrying recovery.
 - Deliberate trial, boost and apply actions are distinct. There is no guarantee of restoration after a hard crash, power loss, sleep, kernel fault, forced process termination or EC refusal. The controller may ignore requested speeds. Do not leave an experimental curve running unattended.
 
 ## Desktop and storage
 
-- **×** hides the dashboard when a tray is available. If a curve or boost is active, the app requests restoration of its changes and waits for the helper to confirm a switch to read-only monitoring before hiding. Unresolved recovery keeps the window visible. Closing exits when there is no tray or when using the demo.
-- **To tray** hides the connected read-only dashboard. Reopen from the icon, **Show DragonBreath** or the launcher. If the tray host disappears, the window reopens. **Quit DragonBreath** or **Ctrl+Q** exits.
+- With a tray host, **×** or **To tray** hides an applied profile and continues monitoring and recording. The tray menu lists the actual mode, including the Quiet variant, and the latest CPU and GPU readings. Merely selecting a preset leaves the mode unchanged. Reopen with **Show DragonBreath** or the launcher. The dashboard reopens on tray loss, connection loss, a heat warning or an unexpected end of applied control.
+- **×** during a trial, calibration or temporary boost requests restoration and waits for read-only monitoring before hiding. Without a tray, closing exits after requesting restoration. **Quit DragonBreath** or **Ctrl+Q** requests restoration and exits even when a tray is present. Use **Restore original** to end an applied run without quitting.
+- **Sleep and shutdown** interrupt the desktop polling loop. The app requests a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/) for active operations. When notified, it asks the helper to restore and drop control access before releasing the delay. The delay is time-limited and may be unavailable. Restore manually and verify Automatic before sleeping or shutting down. The open app keeps your profile selected in the editor. After wake, reconnect if needed and explicitly test and apply again. The helper uses a four-second input timeout and checks for gaps over five seconds using a clock that includes suspend time.
+- **☰ → About DragonBreath** shows the version of the running app.
 - **Profiles** stores up to 40 named pairs in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles last only for that session. Loading a profile changes the editor. The helper checks the pair again before use.
 - **Open at login** creates a desktop entry in `~/.config/autostart` or the equivalent XDG directory. It opens disconnected. The app always requires a separate action to authorize manual control.
+
+## Run history
+
+During a trial or applied session the cards show **Run min–max** for each chip and fan. Open **Run history** from the footer or the ☰ menu to compare profile names, start times, elapsed time, sample counts, temperatures and speeds. Each application starts a new record, even when reusing the same profile. Cooler Boost gets its own entry. Automatic monitoring, calibration and edited previews stay separate.
+
+- The ranges span all accepted samples in that run, independently of the 60-sample graph. Polling is roughly once per second and can miss brief peaks. A stopped fan counts as 0 RPM. A dash indicates missing valid observations. Values outside 10–110 °C or outside 400–12,000 RPM except zero are excluded from the respective range.
+- The last 50 summaries are saved locally when runs end, under `$XDG_STATE_HOME/dragonbreath/runs.json` (normally `~/.local/state/dragonbreath/runs.json`). Demo results are temporary. To clear history, quit and remove that file. No individual sample logs are saved.
+- The label **Trial** records a measurement session, including early cancellation. Only the helper can approve a trial. A disconnected run is marked interrupted. An abrupt app crash can lose the current record. History never authorizes or reapplies a profile.
 
 ## Recovery
 

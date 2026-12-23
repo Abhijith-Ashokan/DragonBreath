@@ -48,15 +48,16 @@ XML = """<node>
 
 
 class Tray:
-    labels = ('CPU   ·   Offline', 'GPU   ·   Offline')
+    labels = ('CPU   ·   Offline', 'GPU   ·   Offline', 'Mode   ·   Offline')
 
-    def update(self, sample=None):
+    def update(self, sample=None, mode='Monitoring'):
         # The menu uses the last helper sample and never opens hardware itself.
         if sample is None:
             labels = type(self).labels
         else:
             labels = tuple(f"{name}   ·   {sample[temp]} °C   ·   {sample[rpm]:,} RPM"
                            for name, temp, rpm in (('CPU','cpu','cr'),('GPU','gpu','gr')))
+            labels += ('Mode   ·   '+mode,)
         changed = [(3+i, {'label':V('s', text)}) for i,text in enumerate(labels)
                    if self.labels[i] != text]
         self.labels = labels
@@ -120,7 +121,7 @@ class Tray:
         answer = None
         root = {'children-display': V('s','submenu')}
         entries = {i: {'label':V('s',title), 'enabled':V('b',i in (1,2)), 'visible':V('b',True)}
-                   for i,title in ((1,'Show DragonBreath'),(3,self.labels[0]),(4,self.labels[1]),
+                   for i,title in ((5,self.labels[2]),(1,'Show DragonBreath'),(3,self.labels[0]),(4,self.labels[1]),
                                    (2,'Quit DragonBreath'))}
         props = {0:root, **entries}
         quit_requested = False

@@ -31,6 +31,12 @@ if gi:
 @unittest.skipUnless(gi,'Needs PyGObject')
 class CloseTests(unittest.TestCase):
     def setUp(self):
+        import tempfile
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ctx=patch.dict('os.environ', XDG_STATE_HOME=tmp.name)
+        ctx.start()
+        self.addCleanup(ctx.stop)
         self.a=gui.DragonBreath(False)
         self.a.win=MagicMock()
         self.a.win.close.side_effect=self.a.close_window
@@ -291,3 +297,133 @@ class CloseTests(unittest.TestCase):
             a.key_step(None,1,0,0)
             a.key_step(None,2,0,1)
             self.assertEqual(a.values[0][1],45)
+
+    def applied(self):
+        a=self.a
+        a.win=None
+        with patch.object(gui,'Tray'):
+            a.do_activate()
+        a.win.close.side_effect=a.close_window
+        a.control=True
+        a.proc=MagicMock()
+        a.guard=MagicMock()
+        a.allow_stop=True
+        sample=dict(active='apply',pending=False,original=False,mode=gui.core.ADV,
+                    boost=False,cpu=40,gpu=35,cr=1850,gr=0,remaining=0,notice='',
+                    quiet_floor=31,quiet_reason='Running')
+        a.receive(a.proc,sample)
+        return a,sample
+
+    def test_tray_keeps_profile_and_records_until_quit(self):
+        a,sample=self.applied()
+        a.tray.update.assert_called_with(sample,'Applied · Quiet · Fan stop')
+        a.show_runs()
+        self.assertTrue(a.close_window())
+        a.win.set_visible.assert_called_with(False)
+        a.run_window.set_visible.assert_called_with(False)
+        a.proc.stdin.write.assert_not_called()
+        a.win.get_visible.return_value=False
+        a.receive(a.proc,dict(sample,cpu=35,cr=0,quiet_floor=0))
+        self.assertEqual(a.runs.current.ranges['cr'],[0,1850])
+        a.quit_app()
+        self.assertEqual(a.leaving,'exit')
+        a.proc.stdin.write.assert_called_once_with(b'{"op": "monitor"}\n')
+        a.receive(a.proc,dict(sample,monitor_ready=True,active='',mode=gui.core.AUTO,
+                              original=True,cr=2300))
+        self.assertTrue(a.closing)
+        self.assertFalse(a.control)
+        self.assertIsNone(a.runs.current)
+        self.assertEqual(a.runs.completed[0].ranges['cr'],[0,1850])
+        a.tray.update.assert_called_with(a.sample,'Automatic')
+
+    def test_tray_warning_and_fault_reopen_dashboard(self):
+        a,s=self.applied()
+        a.minimize()
+        a.win.get_visible.return_value=False
+        a.win.present.reset_mock()
+        a.receive(a.proc,dict(s,cpu=81,warning='High temperature'))
+        a.win.present.assert_called_once()
+        self.assertFalse(a.can_hide_applied())
+        a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True))
+        self.assertEqual(a.win.present.call_count,2)
+        self.assertEqual(a.runs.completed[0].ranges['cpu'],[40,81])
+
+    def test_suspend_waits_for_monitor_then_releases_guard(self):
+        a,s=self.applied()
+        a.prepare_sleep()
+        self.assertEqual(a.leaving,'sleep')
+        a.receive(a.proc,s)
+        a.guard.release.assert_not_called()
+        self.assertTrue(a.control)
+        a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True,monitor_ready=True))
+        a.guard.release.assert_called_once()
+        self.assertFalse(a.control)
+        self.assertFalse(a.closing)
+        self.assertEqual(a.policy(),'quiet-stop')
+        self.assertFalse(a.sample['active'])
+        self.assertEqual(a.runs.completed[0].profile,'Quiet · Fan stop')
+        a.proc.stdin.write.assert_called_once_with(b'{"op": "monitor"}\n')
+
+    def test_queued_read_does_not_unlock_during_start(self):
+        a,s=self.applied()
+        a.command('read')
+        a.command('restore')
+        a.receive(a.proc,s)
+        self.assertTrue(a.waiting)
+        self.assertFalse(a.can_hide_applied())
+        a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True))
+        a.command('read')
+        a.command('apply')
+        a.guard.release.reset_mock()
+        a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True))
+        self.assertTrue(a.waiting)
+        a.guard.release.assert_not_called()
+        a.receive(a.proc,s)
+        self.assertTrue(a.can_hide_applied())
+
+    def test_about_version_and_legacy_fallback(self):
+        from version import VERSION
+        a=self.a
+        with patch.object(gui,'Adw') as adw:
+            a.about()
+            self.assertEqual(adw.AboutDialog.call_args.kwargs['version'],VERSION)
+            adw.AboutDialog.return_value.present.assert_called_once_with(a.win)
+            del adw.AboutDialog
+            a.about()
+            self.assertEqual(adw.AboutWindow.call_args.kwargs['version'],VERSION)
+
+    def test_confirmation_only_runs_on_yes(self):
+        with patch.object(gui,'Adw') as adw:
+            for modern in (True,False):
+                if not modern:
+                    del adw.AlertDialog
+                start=MagicMock()
+                self.a.confirm('Title','Detail','Start',start)
+                dialog=(adw.AlertDialog if modern else adw.MessageDialog).new.return_value
+                respond=dialog.connect.call_args.args[1]
+                respond(dialog,'no')
+                start.assert_not_called()
+                respond(dialog,'yes')
+                start.assert_called_once()
+
+    def test_sleep_guard_releases_descriptor(self):
+        import os
+        from sleep_guard import SleepGuard,Gio
+        prepare=MagicMock()
+        guard=SleepGuard(prepare)
+        with patch.object(Gio,'bus_get_sync') as connect:
+            bus=connect.return_value
+            fds=Gio.UnixFDList.new()
+            fds.append(0)
+            bus.call_with_unix_fd_list_sync.return_value=(GLib.Variant('(h)',(0,)),fds)
+            self.assertTrue(guard.acquire())
+            fd=guard.fd
+            os.fstat(fd)
+            for value in (False,True):
+                guard.signal(bus,None,None,None,None,GLib.Variant('(b)',(value,)))
+            prepare.assert_called_once()
+            guard.release()
+            guard.release()
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+            self.assertEqual(bus.signal_unsubscribe.call_count,2)

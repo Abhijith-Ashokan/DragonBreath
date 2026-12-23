@@ -1,0 +1,74 @@
+"""Simulate an applied profile through tray hiding and a power transition.
+
+Uses the real GUI event loop, simulator process and helper protocol. Desktop
+widgets, tray host, and logind are stand-ins. No physical device is opened.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+from test_close import gui, GLib
+
+
+def wait(check, timeout=4):
+    until = time.monotonic() + timeout
+    while not check():
+        GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+        assert time.monotonic() < until, 'Timed out waiting for simulator'
+
+
+def main():
+    popen = subprocess.Popen
+
+    def simulator(args, **kwargs):
+        return popen([sys.executable, '-I', str(Path(__file__).with_name('demo.py'))], **kwargs)
+
+    with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state), \
+            patch.object(gui, 'Tray'), patch.object(gui, 'SleepGuard'), \
+            patch.object(gui.subprocess, 'Popen', side_effect=simulator):
+        app = gui.DragonBreath(False)
+        app.do_activate()
+        app.win.close.side_effect = app.close_window
+        app.tray_status(True)
+        app.launch(True)
+        process = app.proc
+        try:
+            wait(lambda: app.sample)
+            app.preset('Steady')
+            app.command('test')
+            wait(lambda: app.sample['active'] == 'test')
+            wait(lambda: app.sample['approved'], 35)
+            app.command('apply')
+            wait(lambda: app.sample['active'] == 'apply')
+            assert app.close_window()
+            app.win.set_visible.assert_called_with(False)
+            app.win.get_visible.return_value = False
+            wait(lambda: app.runs.current and app.runs.current.samples >= 4, 6)
+            assert app.control and app.sample['active'] == 'apply'
+            app.tray.update.assert_called_with(app.sample, 'Applied · Steady')
+            app.prepare_sleep()
+            wait(lambda: not app.control)
+            assert app.sample['original'] and app.sample['mode'] == gui.core.AUTO
+            assert not app.sample['active'] and app.sample['monitor_ready']
+            app.tray.update.assert_called_with(app.sample, 'Automatic')
+            assert app.runs.current is None
+            runs = gui.RunHistory(state).completed
+            assert [r.kind for r in runs] == ['apply', 'test']
+            assert runs[0].samples >= 4 and runs[0].ranges['cr'][0] > 0
+            app.quit_app()
+            assert app.closing and process.wait(3) == 0
+            print('Steady trial, hidden recording, power handoff and history passed')
+        finally:
+            process.stdin.close()
+            process.wait(3)
+            process.stdout.close()
+            process.stderr.close()
+
+
+if __name__ == '__main__':
+    main()

@@ -35,7 +35,7 @@ def run():
     props=call(PATH,'org.freedesktop.DBus.Properties','GetAll',V('(s)',(ITEM,)))[0]
     assert props['Menu']==MENU and props['Title']=='DragonBreath'
     tree=call(MENU,BAR,'GetLayout',V('(iias)',(0,-1,[])))
-    assert tree[1][2][0][1]['label']=='Show DragonBreath'
+    assert tree[1][2][1][1]['label']=='Show DragonBreath'
     t.update({'cpu':42,'gpu':35,'cr':2402,'gr':0})
     labels=call(MENU,BAR,'GetGroupProperties',V('(aias)',([3,4],[])))[0]
     assert '2,402 RPM' in labels[0][1]['label']

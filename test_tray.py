@@ -34,7 +34,7 @@ class TrayTests(unittest.TestCase):
     def test_menu(self):
         rev,root=self.send('GetLayout',V('(iias)',(0,-1,[])))
         self.assertEqual(rev,1)
-        self.assertEqual(root[2][0][1]['label'],'Show DragonBreath')
+        self.assertEqual(root[2][1][1]['label'],'Show DragonBreath')
         props=self.send('GetGroupProperties',V('(aias)',([1],[])))[0]
         self.assertEqual(props[0][1]['visible'],True)
         self.assertEqual(self.send('GetProperty',V('(is)',(1,'label'))),('Show DragonBreath',))
@@ -78,14 +78,24 @@ class TrayTests(unittest.TestCase):
         changes=self.tray.bus.emit_signal.call_args.args[4].unpack()[0]
         self.assertEqual(changes,[(4,{'label':'GPU   ·   39 °C   ·   0 RPM'})])
         rows=self.send('GetLayout',V('(iias)',(0,-1,[])))[1][2]
-        self.assertEqual([r[0] for r in rows],[1,3,4,2])
-        self.assertFalse(rows[1][1]['enabled'])
+        self.assertEqual([r[0] for r in rows],[5,1,3,4,2])
+        self.assertFalse(rows[0][1]['enabled'])
         self.tray.update()
         self.assertIn('Offline',self.send('GetProperty',V('(is)',(4,'label')))[0])
 
     def test_readouts_do_not_trigger_actions(self):
         with patch('tray.GLib.idle_add') as idle:
-            for index in (3,4):
+            for index in (3,4,5):
                 self.send('Event',V('(isvu)',(index,'clicked',V('i',0),0)))
             idle.assert_not_called()
             self.tray.present.assert_not_called()
+
+    def test_profile_changes_even_with_same_rpm(self):
+        self.tray.bus=Mock()
+        status={'cpu':41,'gpu':35,'cr':0,'gr':0}
+        for mode in ('Automatic','Quiet · Fan stop','Quiet · Continuous','Steady','Automatic'):
+            self.tray.update(status,mode)
+            row=self.send('GetLayout',V('(iias)',(0,-1,[])))[1][2][0]
+            self.assertEqual(row[1]['label'],'Mode   ·   '+mode)
+            self.assertFalse(row[1]['enabled'])
+        self.assertEqual(self.tray.bus.emit_signal.call_count,5)

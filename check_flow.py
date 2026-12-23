@@ -51,8 +51,14 @@ if '--fan-stop' in sys.argv:
     a.command('apply')
     wait(lambda:a.sample['active']=='apply')
     assert a.sample['quiet_floor']==0
+    assert a.runs.completed[0].ranges['cr'][0]==0 and a.runs.completed[0].ranges['cr'][1]>1600
+    assert a.runs.completed[0].samples>60
+    assert a.runs.current.ranges['cr']==[0,0] and a.runs.current.kind=='apply'
+    a.show_runs()
     a.command('restore')
     wait(lambda:a.sample['original'])
+    assert [r.kind for r in a.runs.completed]==['apply','test']
+    assert a.runs.completed[0].profile=='Quiet · Fan stop'
     a.close_window()
     print('Quiet fan stop workflow passed')
     sys.exit(0)
@@ -67,6 +73,7 @@ if '--quiet' in sys.argv:
     assert a.display_row(0)[0]==31
     wait(lambda:a.sample['approved'],70)
     assert a.sample['approved_policy']=='quiet' and a.sample['original']
+    assert a.runs.completed[0].ranges['cpu'][1]==60 and a.runs.completed[0].samples>60
     a.command('apply')
     wait(lambda:a.sample['active']=='apply')
     a.command('restore')
@@ -95,5 +102,7 @@ a.command('boost')
 wait(lambda:a.sample['active']=='boost')
 a.command('restore')
 wait(lambda:a.sample['active']=='')
+assert [r.kind for r in a.runs.completed]==['boost','apply','test']
+assert a.runs.completed[-1].profile=='Steady'
 a.close_window()
 print('demo workflow passed')
