@@ -28,25 +28,34 @@ def main():
     def simulator(args, **kwargs):
         return popen([sys.executable, '-I', str(Path(__file__).with_name('demo.py'))], **kwargs)
 
-    with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state), \
+    with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state), \
             patch.object(gui, 'Tray'), patch.object(gui, 'SleepGuard'), patch.object(gui, 'IntelPackage'), \
             patch.object(gui.subprocess, 'Popen', side_effect=simulator):
-        app = gui.DragonBreath(False)
+        app = gui.DragonBreath(False, start_in_tray=True)
         app.intel.read.return_value = 42
         app.do_activate()
         app.win.close.side_effect = app.close_window
         app.tray_status(True)
-        app.launch(True)
+        assert not app.win.present.called and app.proc is None
+        app.win.get_visible.return_value = False
+        with patch.object(app, 'confirm') as confirm:
+            app.toggle_quiet(False)
+            assert app.proc is None
+            confirm.call_args.args[3]()
         process = app.proc
         try:
-            wait(lambda: app.sample)
+            wait(lambda: app.sample and app.sample['active'] == 'apply')
             assert not app.sample['approved']
-            app.command('apply')
-            wait(lambda: app.sample['active'] == 'apply')
+            app.tray.set_quiet.assert_called_with(True, True)
+            app.win.set_visible.assert_called_with(False)
             assert app.runs.current.profile == 'Quiet · Fan stop'
             assert app.sample['quiet_floor'] == 0
-            app.command('restore')
+            app.win.get_visible.return_value = True
+            with patch.object(app, 'confirm') as confirm:
+                app.toggle_quiet(True)
+                confirm.call_args.args[3]()
             wait(lambda: app.sample['original'])
+            app.tray.set_quiet.assert_called_with(False, True)
             app.preset('Steady')
             app.command('test')
             wait(lambda: app.sample['active'] == 'test')
@@ -61,8 +70,8 @@ def main():
             app.tray.update.assert_called_with(app.sample, 'Applied · Steady')
             app.win.get_visible.return_value = True
             with patch.object(app, 'confirm') as confirm:
-                app.preset('Quiet')
-                confirm.call_args.args[-1]()
+                app.toggle_quiet(False)
+                confirm.call_args.args[3]()
             wait(lambda: app.sample.get('quiet_floor') == 0)
             assert app.runs.current.profile == 'Quiet · Fan stop'
             assert app.sample['active'] == 'apply'
@@ -79,7 +88,7 @@ def main():
             assert runs[1].samples >= 4 and runs[1].ranges['cr'][0] > 0
             app.quit_app()
             assert app.closing and process.wait(3) == 0
-            print('Direct Quiet, Steady trial, hidden recording, switch to Quiet, power handoff and history passed')
+            print('Hidden login, tray Quiet on/off, Steady trial, hidden recording, switch to Quiet, power handoff and history passed')
         finally:
             process.stdin.close()
             process.wait(3)

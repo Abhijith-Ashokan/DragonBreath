@@ -506,3 +506,139 @@ class CloseTests(unittest.TestCase):
             a.preset('Quiet')
         a.confirm.assert_not_called()
         a.proc.stdin.write.assert_not_called()
+
+    def start_hidden(self):
+        a=self.a
+        a.win=None
+        a.awaiting_tray=True
+        a.tray_ready=False
+        with patch.object(gui,'Tray'), patch.object(gui.GLib,'timeout_add') as schedule, \
+                patch.object(gui.Adw,'ApplicationWindow') as window:
+            window.return_value.get_visible.return_value=False
+            a.do_activate()
+            schedule.assert_any_call(10000,a.tray_timeout)
+            a.win.present.assert_not_called()
+        a.tray_status(False)
+        a.win.present.assert_not_called()
+        self.assertIsNone(a.proc)
+        return a
+
+    def test_hidden_login_fallback_and_reactivation(self):
+        a=self.start_hidden()
+        a.tray_timeout()
+        a.win.present.assert_called_once()
+        a.do_activate()
+        self.assertEqual(a.win.present.call_count,2)
+        self.assertIsNone(a.proc)
+
+    def test_hidden_login_registration_then_loss(self):
+        a=self.start_hidden()
+        a.tray_status(True)
+        a.tray_timeout()
+        a.win.present.assert_not_called()
+        a.tray.set_quiet.assert_called_with(False,True)
+        a.tray_status(False)
+        a.win.present.assert_called_once()
+        self.assertIsNone(a.proc)
+
+    def test_launcher_raises_hidden_instance_and_cancels_fallback(self):
+        a=self.start_hidden()
+        a.do_activate()
+        a.tray_status(True)
+        a.minimize()
+        a.tray_timeout()
+        a.win.present.assert_called_once()
+        self.assertIsNone(a.proc)
+
+    def test_keyboard_settings_requires_user_action(self):
+        a=self.a
+        a.alert=MagicMock()
+        a.show_alert=MagicMock()
+        with patch.object(gui.subprocess,'Popen') as launch:
+            a.launcher_setup()
+            respond=a.alert.return_value.connect.call_args.args[1]
+            respond(None,'close')
+            launch.assert_not_called()
+            respond(None,'setup')
+            a.win.get_clipboard().set.assert_called_once_with('/usr/bin/dragonbreath --show')
+            launch.assert_called_once_with(['/usr/bin/gnome-control-center','keyboard'])
+        self.assertIsNone(a.proc)
+
+    def test_tray_cancel_auth_and_duplicate_click(self):
+        a=self.start_hidden()
+        a.tray_status(True)
+        a.confirm=MagicMock()
+        a.toggle_quiet(False)
+        a.toggle_quiet(False)
+        a.confirm.assert_called_once()
+        a.confirm.call_args.args[4]()
+        self.assertIsNone(a.proc)
+        a.tray.set_quiet.assert_called_with(False,True)
+        a.win.set_visible.assert_called_with(False)
+
+    def test_tray_auth_hot_or_lost_never_deferred(self):
+        a=self.start_hidden()
+        a.tray_status(True)
+        a.confirm=MagicMock()
+        a.guard=MagicMock()
+        sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,
+                    boost=False,cpu=70,gpu=35,cr=0,gr=0,remaining=0,notice='')
+        with patch.object(gui.subprocess,'Popen'),patch.object(gui.threading,'Thread'):
+            a.toggle_quiet(False)
+            self.assertIsNone(a.proc)
+            a.confirm.call_args.args[3]()
+            self.assertTrue(a.tray_auth)
+            a.receive(a.proc,sample)
+            self.assertIsNone(a.tray_auth)
+            a.receive(a.proc,dict(sample,cpu=37))
+            a.proc.stdin.write.assert_called_once_with(b'{"op": "read"}\n')
+            a.toggle_quiet(False)
+            a.tray_status(False)
+            a.confirm.call_args.args[3]()
+            self.assertEqual(a.proc.stdin.write.call_count,1)
+
+    def test_tray_disable_busy_external_or_recovery(self):
+        a,s=self.applied()
+        self.assertEqual(a.quiet_options(),(True,True))
+        for change in (dict(active='boost'),dict(active='test'),dict(active='calibrate'),
+                       dict(pending=True),dict(boost=True),dict(warning='hot')):
+            a.sample=dict(s,**change)
+            self.assertFalse(a.quiet_options()[1])
+        a.sample=s
+        a.waiting=True
+        self.assertEqual(a.quiet_options(),(True,False))
+
+    def test_tray_off_waits_for_monitor_before_hiding(self):
+        a,s=self.applied()
+        a.win.get_visible.return_value=False
+        a.win.set_visible.reset_mock()
+        a.confirm=MagicMock()
+        a.toggle_quiet(True)
+        a.proc.stdin.write.assert_not_called()
+        a.confirm.call_args.args[3]()
+        a.proc.stdin.write.assert_called_once_with(b'{"op": "monitor"}\n')
+        a.receive(a.proc,s)
+        a.win.set_visible.assert_not_called()
+        result=dict(s,active='',mode=gui.core.AUTO,original=True,monitor_ready=True)
+        del result['quiet_floor'],result['quiet_reason']
+        a.receive(a.proc,result)
+        a.win.set_visible.assert_called_once_with(False)
+        a.tray.set_quiet.assert_called_with(False,True)
+        self.assertFalse(a.control)
+
+    def test_suspend_while_waiting_for_admin_never_applies(self):
+        a=self.start_hidden()
+        a.tray_status(True)
+        a.confirm=MagicMock()
+        a.guard=MagicMock()
+        sample=dict(active='',pending=False,original=True,mode=gui.core.AUTO,
+                    boost=False,cpu=40,gpu=35,cr=0,gr=0,remaining=0,notice='')
+        with patch.object(gui.subprocess,'Popen'),patch.object(gui.threading,'Thread'), \
+                patch.object(gui.core,'clock',side_effect=[100,110]):
+            a.toggle_quiet(False)
+            a.confirm.call_args.args[3]()
+            self.assertFalse(a.editable())
+            a.receive(a.proc,sample)
+            self.assertTrue(a.editable())
+            self.assertIsNone(a.tray_auth)
+            a.proc.stdin.write.assert_called_once_with(b'{"op": "read"}\n')

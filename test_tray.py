@@ -34,7 +34,7 @@ class TrayTests(unittest.TestCase):
     def test_menu(self):
         rev,root=self.send('GetLayout',V('(iias)',(0,-1,[])))
         self.assertEqual(rev,1)
-        self.assertEqual(root[2][1][1]['label'],'Show DragonBreath')
+        self.assertEqual(root[2][5][1]['label'],'Show DragonBreath')
         props=self.send('GetGroupProperties',V('(aias)',([1],[])))[0]
         self.assertEqual(props[0][1]['visible'],True)
         self.assertEqual(self.send('GetProperty',V('(is)',(1,'label'))),('Show DragonBreath',))
@@ -78,7 +78,7 @@ class TrayTests(unittest.TestCase):
         changes=self.tray.bus.emit_signal.call_args.args[4].unpack()[0]
         self.assertEqual(changes,[(4,{'label':'GPU   ·   39 °C   ·   0 RPM'})])
         rows=self.send('GetLayout',V('(iias)',(0,-1,[])))[1][2]
-        self.assertEqual([r[0] for r in rows],[5,1,3,4,2])
+        self.assertEqual([r[0] for r in rows],[5,3,4,10,6,1,7,11,2])
         self.assertFalse(rows[0][1]['enabled'])
         self.tray.update()
         self.assertIn('Offline',self.send('GetProperty',V('(is)',(4,'label')))[0])
@@ -99,3 +99,28 @@ class TrayTests(unittest.TestCase):
             self.assertEqual(row[1]['label'],'Mode   ·   '+mode)
             self.assertFalse(row[1]['enabled'])
         self.assertEqual(self.tray.bus.emit_signal.call_count,5)
+
+    def test_quiet_checkmark_and_accepted_clicks(self):
+        item=self.tray
+        item.bus=Mock()
+        item.quiet_action=Mock()
+        item.history_action=Mock()
+        click=(6,'clicked',V('i',0),0)
+        self.send('Event',V('(isvu)',click))
+        item.quiet_action.assert_not_called()
+        item.set_quiet(False,True)
+        item.set_quiet(False,True)
+        item.bus.emit_signal.assert_called_once()
+        self.send('Event',V('(isvu)',(6,'hovered',V('i',0),0)))
+        self.send('EventGroup',V('(a(isvu))',([click,click],)))
+        item.quiet_action.assert_called_once_with(False)
+        item.set_quiet(True,True)
+        self.assertEqual(self.send('GetProperty',V('(is)',(6,'toggle-state'))),(1,))
+        self.send('Event',V('(isvu)',click))
+        item.quiet_action.assert_called_with(True)
+        self.send('Event',V('(isvu)',(7,'clicked',V('i',0),0)))
+        item.history_action.assert_called_once_with()
+        tree=self.send('GetLayout',V('(iias)',(0,-1,[])))[1][2]
+        self.assertEqual(tree[3][1]['type'],'separator')
+        self.assertEqual(tree[4][1]['toggle-type'],'checkmark')
+        self.assertEqual(tree[4][1]['label'],'Quiet mode')

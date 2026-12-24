@@ -2,14 +2,22 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.11 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.12 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.11
+## New in v0.4.12
+
+- **Quiet mode** in the tray lets you apply Quiet or return to Automatic. Confirm the change in DragonBreath. The checkmark follows the running profile, including when the fan is stopped. **Run history** opens directly from the same menu.
+- **Start in tray at login** starts disconnected without an authentication prompt. The dashboard opens if the tray fails to register within ten seconds. Open the upgraded app once to migrate an existing, unmodified login entry.
+- **☰ → Dragon Center button…** copies the launcher command and opens GNOME Keyboard settings when you choose the setup action. Assign the button there if GNOME detects it. [Shortcut setup and fallback](docs/guide.md#dragon-center-button).
+
+The fan curves, CPU power settings and controller helper are unchanged.
+
+## Quiet and diagnostics in v0.4.11
 
 Quiet can release its **40% CPU minimum after five continuous seconds at or below 46 °C**, down from ten seconds. Both Quiet variants keep the independent 30-second fallback at or below 50 °C. Startup, high-temperature cooling, fan-stop conditions, GPU settings and Ubuntu power settings are unchanged. The fan can take longer to slow down than the request suggests.
 
@@ -105,11 +113,11 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.11_all.deb
+sudo apt install ./gl63-fans_0.4.12_all.deb
 dragonbreath --demo
 ```
 
-If you already have the Debian package, run the last two commands from its directory. The package installs the app, its source, a separate administrator helper and the [user guide](docs/guide.md). It adds no boot service. The optional **Open at login** setting starts the dashboard disconnected.
+If you already have the Debian package, run the last two commands from its directory. The package installs the app, its source, a separate administrator helper and the [user guide](docs/guide.md). It adds no boot service. The optional **Start in tray at login** setting starts the app disconnected in the tray.
 
 ### Run without installing
 
@@ -142,7 +150,7 @@ If **Restore original** fails, quit and run `sudo gl63-fans-restore`. The recove
 
 ## Verification
 
-On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.4 Quiet timing, recovery and display logic have simulator coverage. A v0.4.0 trial on the same laptop showed about 2,370–2,390 RPM during the 40% hold. A short v0.4.1 calibration measured a median of 1,859 RPM at 31% after a running start. A v0.4.2 trial showed about 1,880 RPM during continuous Quiet. An attended v0.4.3 fan-stop trial on this laptop reported a sampled startup peak of 2,025 RPM, running readings near 1,860 RPM and a return to zero. The v0.4.4 tray and power transitions still need live desktop verification. Sustained cooling under load still needs hardware verification. DragonBreath is an independent project with no MSI endorsement.
+On one GL63 8RC, an earlier build reported both fan speeds and held the CPU fan near 2,400 RPM during an attended 40% idle trial. The owner also confirmed close-to-tray on v0.2.1. The v0.4 Quiet timing, recovery and display logic have simulator coverage. A v0.4.0 trial on the same laptop showed about 2,370–2,390 RPM during the 40% hold. A short v0.4.1 calibration measured a median of 1,859 RPM at 31% after a running start. A v0.4.2 trial showed about 1,880 RPM during continuous Quiet. An attended v0.4.3 fan-stop trial on this laptop reported a sampled startup peak of 2,025 RPM, running readings near 1,860 RPM and a return to zero. The v0.4.12 tray, login and launcher paths still need verification on a live GNOME desktop. Sustained cooling under load still needs hardware verification. DragonBreath is an independent project with no MSI endorsement.
 
 Run from the checkout with the GUI dependencies installed. These checks use simulated hardware.
 

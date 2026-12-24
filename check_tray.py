@@ -22,7 +22,8 @@ def run():
         inv.return_value(None)
     reg=bus.register_object('/StatusNotifierWatcher',info.interfaces[0],register,None,None)
     owner=Gio.bus_own_name_on_connection(bus,WATCH,Gio.BusNameOwnerFlags.DO_NOT_QUEUE,None,None)
-    t=Tray(lambda:events.append('shown'),ready.append,lambda:events.append('quit'))
+    t=Tray(lambda:events.append('shown'),ready.append,lambda:events.append('quit'),
+           lambda checked:events.append(('quiet',checked)),lambda:events.append('history'))
     def call(path,iface,name,args):
         replies=[]
         def done(bus,response):
@@ -35,7 +36,7 @@ def run():
     props=call(PATH,'org.freedesktop.DBus.Properties','GetAll',V('(s)',(ITEM,)))[0]
     assert props['Menu']==MENU and props['Title']=='DragonBreath'
     tree=call(MENU,BAR,'GetLayout',V('(iias)',(0,-1,[])))
-    assert tree[1][2][1][1]['label']=='Show DragonBreath'
+    assert tree[1][2][5][1]['label']=='Show DragonBreath'
     t.update({'cpu':42,'gpu':35,'cr':2402,'gr':0})
     labels=call(MENU,BAR,'GetGroupProperties',V('(aias)',([3,4],[])))[0]
     assert '2,402 RPM' in labels[0][1]['label']
@@ -43,6 +44,12 @@ def run():
     call(MENU,BAR,'Event',V('(isvu)',(1,'clicked',V('i',0),0)))
     call(PATH,ITEM,'Activate',V('(ii)',(0,0)))
     assert events[1:]==['shown','shown']
+    t.set_quiet(False,True)
+    call(MENU,BAR,'Event',V('(isvu)',(6,'clicked',V('i',0),0)))
+    t.set_quiet(True,True)
+    assert call(MENU,BAR,'GetProperty',V('(is)',(6,'toggle-state')))==(1,)
+    call(MENU,BAR,'Event',V('(isvu)',(7,'clicked',V('i',0),0)))
+    assert events[-2:]==[('quiet',False),'history']
     call(MENU,BAR,'Event',V('(isvu)',(2,'clicked',V('i',0),0)))
     wait(lambda:events[-1]=='quit')
     Gio.bus_unown_name(owner)

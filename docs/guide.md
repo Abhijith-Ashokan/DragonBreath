@@ -115,6 +115,23 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 - Transient controller reads can be retried twice. The helper checks that the kernel write gate is closed before reporting recovery and clearing its record. If the gate is open, it refuses to overwrite an unknown session. Stop other controller tools and resolve the gate state before retrying recovery.
 - Deliberate trial, boost and apply actions are distinct. There is no guarantee of restoration after a hard crash, power loss, sleep, kernel fault, forced process termination or EC refusal. The controller may ignore requested speeds. Do not leave an experimental curve running unattended.
 
+## Using Quiet from the tray
+
+The first rows show the active mode and CPU and GPU readings. From a disconnected login, choose **Quiet mode**, confirm which Quiet variant to apply and authenticate when Ubuntu asks. The default allows fan stop. Uncheck **Allow fan stop** in the dashboard before applying if you prefer continuous Quiet. A preview or trial leaves the tray checkmark clear. A running Quiet profile stays checked even at zero RPM.
+
+When switching from an applied fixed profile, DragonBreath first restores Automatic and verifies the handoff. A trial, calibration, Cooler Boost, pending recovery or warning can disable the toggle. Open the dashboard to see the reason. A canceled or stale authorization, invalid readings or a failed handoff will not start Quiet. If the window was hidden, a successful tray change returns you to the tray.
+
+Choose **Quiet mode** again and confirm **Restore Automatic** to end the run. From the hidden tray this also returns the helper to read-only monitoring. **Run history** opens the local recordings. **Show DragonBreath** opens the dashboard without changing the profile.
+
+## Dragon Center button
+
+1. Choose **☰ → Dragon Center button… → Copy command and open Settings**. This copies `/usr/bin/dragonbreath --show` to your clipboard and opens GNOME Keyboard settings.
+2. Open **View and Customize Shortcuts → Custom Shortcuts**. Add a shortcut named **DragonBreath** and paste the command.
+3. Choose **Set Shortcut**, press the dedicated Dragon Center key next to Cooler Boost, and save if GNOME detects a free key. If the key is unavailable or conflicts, try an unused combination such as **Super+Shift+D**. [GNOME shortcut instructions](https://help.gnome.org/gnome-help/keyboard-shortcuts-set.html).
+4. With the window hidden, press the shortcut to reopen the same instance. After a full quit it starts the app disconnected. To remove the shortcut, delete its entry in GNOME settings.
+
+This uses the desktop shortcut mechanism. DragonBreath does not grab keyboard input, remap Cooler Boost or install a driver. The physical key depends on a usable Linux input event and has not been verified on this firmware.
+
 ## Desktop and storage
 
 - With a tray host, **×** or **To tray** hides an applied profile and continues monitoring and recording. The tray menu lists the actual mode, including the Quiet variant, and the latest CPU and GPU readings. Merely selecting a preset leaves the mode unchanged. Reopen with **Show DragonBreath** or the launcher. The dashboard reopens on tray loss, connection loss, a heat warning or an unexpected end of applied control.
@@ -122,7 +139,7 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 - **Sleep and shutdown** interrupt the desktop polling loop. The app requests a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/) for active operations. When notified, it asks the helper to restore and drop control access before releasing the delay. The delay is time-limited and may be unavailable. Restore manually and verify Automatic before sleeping or shutting down. The open app keeps your profile selected in the editor. After wake, reconnect if needed, enable controls and apply Quiet again. Fixed profiles require a fresh trial. The helper uses a four-second input timeout and checks for gaps over five seconds using a clock that includes suspend time.
 - **☰ → About DragonBreath** shows the version of the running app.
 - **Profiles** stores up to 40 named pairs in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles last only for that session. Loading a profile changes the editor. The helper checks the pair again before use.
-- **Open at login** creates a desktop entry in `~/.config/autostart` or the equivalent XDG directory. It opens disconnected. The app always requires a separate action to authorize manual control.
+- **Start in tray at login** creates a desktop entry in `~/.config/autostart` or the equivalent XDG directory. The login command is `/usr/bin/dragonbreath --tray`. It stays disconnected, with no administrator prompt or fan changes. If registration fails, the dashboard appears after at most ten seconds. Opening the upgraded app once migrates the old unmodified entry. No entry is created unless you opt in.
 
 ## Run history
 
@@ -170,4 +187,4 @@ This checks the root-owned recovery record in `/var/lib/gl63-fans/restore.json`.
 
 If connection fails, check `modinfo ec_sys` and `sudo cat /sys/module/ec_sys/parameters/write_support` after Connect. The parameter normally reads N when idle. A missing debugfs endpoint or policy restriction can prevent operation. Do not disable system security features for this program.
 
-To uninstall, switch off **Open at login**, restore and verify Automatic, quit DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.
+To uninstall, remove any DragonBreath custom keyboard shortcut, switch off **Start in tray at login**, restore and verify Automatic, quit DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.

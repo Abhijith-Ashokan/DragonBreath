@@ -50,6 +50,19 @@ XML = """<node>
 class Tray:
     labels = ('CPU   ·   Offline', 'GPU   ·   Offline', 'Mode   ·   Offline')
 
+    quiet_checked = quiet_enabled = False
+    quiet_action = history_action = None
+
+    def quiet_props(self):
+        return {'toggle-type': V('s', 'checkmark'),
+                'toggle-state': V('i', int(self.quiet_checked)),
+                'enabled': V('b', self.quiet_enabled)}
+
+    def set_quiet(self, checked, enabled):
+        if (checked, enabled) != (self.quiet_checked, self.quiet_enabled):
+            self.quiet_checked, self.quiet_enabled = checked, enabled
+            self.notify([(6, self.quiet_props())])
+
     def update(self, sample=None, mode='Monitoring'):
         # The menu uses the last helper sample and never opens hardware itself.
         if sample is None:
@@ -61,6 +74,9 @@ class Tray:
         changed = [(3+i, {'label':V('s', text)}) for i,text in enumerate(labels)
                    if self.labels[i] != text]
         self.labels = labels
+        self.notify(changed)
+
+    def notify(self, changed):
         if changed:
             try:
                 self.bus.emit_signal(None,MENU,BAR,'ItemsPropertiesUpdated',
@@ -69,7 +85,9 @@ class Tray:
                 # The desktop bus may have closed during shutdown.
                 pass
 
-    def __init__(self, present, availability, quit_app):
+    def __init__(self, present, availability, quit_app, quiet_action=None, history_action=None):
+        self.quiet_action = quiet_action
+        self.history_action = history_action
         self.quit_app = quit_app
         self.present = present
         self.availability = availability
@@ -116,13 +134,20 @@ class Tray:
         return V(*props[name])
 
     def handle(self, bus, sender, path, interface, method, params, invocation):
-        # Only window lifecycle actions are exposed here. Never forward a controller command.
+        # Only dispatch known UI actions. Never forward DBus payloads to the helper.
         args = params.unpack()
         answer = None
         root = {'children-display': V('s','submenu')}
-        entries = {i: {'label':V('s',title), 'enabled':V('b',i in (1,2)), 'visible':V('b',True)}
-                   for i,title in ((5,self.labels[2]),(1,'Show DragonBreath'),(3,self.labels[0]),(4,self.labels[1]),
-                                   (2,'Quit DragonBreath'))}
+        entries = {}
+        for key, title in ((5, self.labels[2]), (3, self.labels[0]), (4, self.labels[1]),
+                           (10, None), (6, 'Quiet mode'), (1, 'Show DragonBreath'),
+                           (7, 'Run history'), (11, None), (2, 'Quit DragonBreath')):
+            if title is None:
+                entries[key] = {'type': V('s', 'separator')}
+            else:
+                entries[key] = {'label': V('s', title), 'visible': V('b', True),
+                                'enabled': V('b', key in (1, 2, 7))}
+        entries[6].update(self.quiet_props())
         props = {0:root, **entries}
         quit_requested = False
         if interface == ITEM:
@@ -137,11 +162,16 @@ class Tray:
             answer = V('(v)', (props.get(args[0],{}).get(args[1],V('s','')),))
         elif method in ('Event','EventGroup'):
             events = args[0] if method=='EventGroup' else [args]
-            for row in events:
-                if row[1]=='clicked' and row[0]==1:
-                    self.present()
-                elif row[1]=='clicked' and row[0]==2:
-                    quit_requested = True
+            clicked = {row[0] for row in events if row[1] == 'clicked'}
+            if 2 in clicked:
+                quit_requested = True
+            elif 1 in clicked:
+                self.present()
+            elif 7 in clicked and self.history_action:
+                self.history_action()
+            elif 6 in clicked and self.quiet_enabled and self.quiet_action:
+                # The frontend rechecks the live session and asks for confirmation.
+                self.quiet_action(self.quiet_checked)
             if method=='EventGroup':
                 answer = V('(ai)',([],))
         elif method=='AboutToShow':

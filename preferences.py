@@ -7,7 +7,7 @@ import tempfile
 
 from controller import curves
 
-START = """[Desktop Entry]
+LEGACY_START = """[Desktop Entry]
 Type=Application
 Name=DragonBreath
 Exec=/usr/bin/dragonbreath
@@ -15,6 +15,9 @@ TryExec=/usr/bin/dragonbreath
 Terminal=false
 Comment=Open the cooling dashboard without connecting to hardware
 """
+START = LEGACY_START.replace("\nExec=/usr/bin/dragonbreath\n",
+                             "\nExec=/usr/bin/dragonbreath --tray\n").replace(
+    "Open the cooling dashboard", "Start DragonBreath in the tray")
 PRESETS = ('quiet', 'steady', 'performance', 'custom')
 
 
@@ -81,8 +84,14 @@ class Preferences:
     def _commit(self, rows):
         atomic_text(self.path, json.dumps(rows, indent=2, ensure_ascii=False)+'\n')
 
+    def migrate_login(self):
+        # Only upgrade an opt-in entry created verbatim by an earlier release.
+        if (self.login.is_file() and not self.login.is_symlink()
+                and self.login.read_bytes() == LEGACY_START.encode()):
+            self.startup(True)
+
     def startup(self, enabled):
-        if self.login.exists() and self.login.read_text() != START:
+        if self.login.exists() and self.login.read_bytes() not in (START.encode(), LEGACY_START.encode()):
             raise ValueError('The login entry was modified outside DragonBreath.')
         if enabled:
             atomic_text(self.login, START)

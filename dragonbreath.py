@@ -60,7 +60,7 @@ def add(container,*items):
     return container
 
 class DragonBreath(Adw.Application):
-    def __init__(self,demo=False):
+    def __init__(self,demo=False,start_in_tray=False):
         super().__init__(application_id='io.github.gl63.DragonBreath'+('Demo' if demo else ''),
                          flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.demo=demo
@@ -79,6 +79,10 @@ class DragonBreath(Adw.Application):
         self.export_dialog=None
         self.tray=None
         self.tray_ready=False
+        self.awaiting_tray=start_in_tray and not demo
+        self.tray_prompt=None
+        self.tray_auth=None
+        self.return_to_tray=False
         self.leaving=None
         self.force_exit=False
         self.drag=None
@@ -93,7 +97,7 @@ class DragonBreath(Adw.Application):
 
     def do_activate(self):
         if self.win:
-            self.win.present()
+            self.present_window()
             return
         css=Gtk.CssProvider()
         if hasattr(css,'load_from_string'):
@@ -123,8 +127,11 @@ class DragonBreath(Adw.Application):
         self.unlock=button('Enable controls',self.authorize,'suggested-action')
         head.pack_end(self.unlock)
         menu=Gio.Menu()
-        for name,title,callback in (('runs','Run history',self.show_runs),
-                                    ('about','About DragonBreath',self.about)):
+        actions=[('runs','Run history',self.show_runs)]
+        if not self.demo:
+            actions.append(('launcher','Dragon Center button…',self.launcher_setup))
+        actions.append(('about','About DragonBreath',self.about))
+        for name,title,callback in actions:
             action=Gio.SimpleAction.new(name,None)
             action.connect('activate',lambda *_,cb=callback:cb())
             self.add_action(action)
@@ -241,9 +248,14 @@ class DragonBreath(Adw.Application):
         actions=add(box(),self.boost,self.restore,label('',expand=True),self.trial,self.apply)
         self.hint=label('','gl-note dim-label')
         self.hint.set_wrap(True)
-        self.login=Gtk.CheckButton(label='Open at login')
+        self.login=Gtk.CheckButton(label='Start in tray at login')
         self.login.set_visible(not self.demo)
-        self.login.set_tooltip_text('Open the dashboard disconnected. No fan changes or authentication at login.')
+        self.login.set_tooltip_text('Start disconnected. If the tray is unavailable, show the dashboard.')
+        if not self.demo:
+            try:
+                self.prefs.migrate_login()
+            except (OSError,ValueError) as err:
+                print('Login entry unchanged:',err,file=sys.stderr)
         self.login.set_active(self.prefs.login.exists())
         self.login.connect('toggled',self.login_changed)
         self.hint.set_hexpand(True)
@@ -272,16 +284,60 @@ class DragonBreath(Adw.Application):
         self.win.set_content(add(shell,head,scroll))
         self.sync()
         self.refresh()
-        self.win.present()
+        if not self.awaiting_tray:
+            self.present_window()
         GLib.timeout_add(1000,self.poll)
         if self.demo:
             self.launch(True)
         else:
             self.message.set_text('Connect to read fan speeds. Ubuntu will ask for administrator authentication.')
             try:
-                self.tray=Tray(self.win.present,self.tray_status,self.quit_app)
+                self.tray=Tray(self.present_window,self.tray_status,self.quit_app,
+                               self.toggle_quiet,self.tray_history)
+                if self.awaiting_tray:
+                    GLib.timeout_add(10000,self.tray_timeout)
             except (GLib.Error,ValueError,TypeError) as err:
                 print('Tray unavailable:',err,file=sys.stderr)
+                self.tray_timeout()
+
+    def present_window(self):
+        self.awaiting_tray=False
+        self.return_to_tray=False
+        self.win.present()
+
+    def tray_timeout(self):
+        if self.awaiting_tray and not self.closing:
+            self.present_window()
+        return GLib.SOURCE_REMOVE
+
+    def tray_history(self):
+        if not self.closing:
+            self.present_window()
+            self.show_runs()
+
+    def launcher_setup(self):
+        command='/usr/bin/dragonbreath --show'
+        dialog=self.alert('Dragon Center button',
+            'Assign the button as a GNOME custom shortcut to open the dashboard or bring it back from the tray.\n\n'
+            '1. In Keyboard settings, open Custom Shortcuts and add DragonBreath.\n'
+            '2. Paste the command below and choose Set Shortcut.\n'
+            '3. Press the Dragon Center button, then save. Cooler Boost stays separate.\n\n'
+            'If GNOME detects no key or reports a conflict, choose an unused shortcut such as Super+Shift+D.')
+        dialog.set_extra_child(Gtk.Entry(text=command,editable=False))
+        dialog.add_response('close','Close')
+        dialog.add_response('setup','Copy command and open Settings')
+        dialog.set_close_response('close')
+        def respond(_dialog,response):
+            if response!='setup':
+                return
+            self.win.get_clipboard().set(command)
+            try:
+                subprocess.Popen(['/usr/bin/gnome-control-center','keyboard'])
+            except OSError:
+                self.info('Command copied','Open your desktop keyboard settings and paste '+command+
+                          ' as the command for a new custom shortcut.')
+        dialog.connect('response',respond)
+        self.show_alert(dialog)
 
     def about(self):
         props=dict(
@@ -462,7 +518,7 @@ class DragonBreath(Adw.Application):
         self.knobs.set_visible(button.get_active())
 
     def editable(self):
-        return not (self.waiting or self.leaving or (self.sample or {}).get('active'))
+        return not (self.waiting or self.leaving or self.tray_auth or (self.sample or {}).get('active'))
 
     def hit(self,x,y):
         return hit_test(self.plot.get_width(),self.plot.get_height(),self.values[self.selected],x,y)
@@ -552,8 +608,100 @@ class DragonBreath(Adw.Application):
     def tray_status(self,available):
         self.tray_ready=available
         self.hidebtn.set_visible(available)
-        if not available and not self.closing and not self.win.get_visible():
-            self.win.present()
+        if available:
+            self.awaiting_tray=False
+        else:
+            if self.return_to_tray:
+                self.switching_quiet=False
+            self.cancel_tray_request()
+            if not self.awaiting_tray and not self.closing and not self.win.get_visible():
+                self.present_window()
+        self.update_tray_quiet()
+
+    def cancel_tray_request(self):
+        self.tray_prompt=None
+        self.tray_auth=None
+        self.return_to_tray=False
+
+    def quiet_options(self):
+        sample=self.sample or {}
+        checked=sample.get('active')=='apply' and 'quiet_floor' in sample
+        if (self.demo or not self.tray_ready or self.closing or self.force_exit or self.leaving
+                or self.waiting or self.drag or self.switching_quiet or self.tray_prompt
+                or self.tray_auth or sample.get('pending') or sample.get('warning')):
+            return checked,False
+        if not self.proc:
+            return False,True
+        if not sample or sample.get('boost'):
+            return checked,False
+        if checked:
+            return True,self.control
+        if sample.get('active'):
+            return False,self.can_switch_to_quiet()
+        return False,bool(sample.get('original') and sample.get('mode')==core.AUTO
+                          and 10<=sample['cpu']<70 and 10<=sample['gpu']<65)
+
+    def update_tray_quiet(self):
+        if self.tray:
+            self.tray.set_quiet(*self.quiet_options())
+
+    def toggle_quiet(self,checked):
+        # A session bus event may open a dialog, never authorize a hardware change.
+        if self.quiet_options()!=(checked,True):
+            return
+        hidden=not self.win.get_visible()
+        self.present_window()
+        process=self.proc
+        switching=self.can_switch_to_quiet()
+        stop=self.allow_stop
+        token=self.tray_prompt=object()
+        self.update_tray_quiet()
+
+        def respond(accepted):
+            if self.tray_prompt is not token:
+                return
+            self.tray_prompt=None
+            self.update_tray_quiet()
+            if not accepted:
+                if hidden and self.quiet_options()==(checked,True):
+                    self.minimize()
+                return
+            if (self.proc is not process or self.quiet_options()!=(checked,True)
+                    or self.can_switch_to_quiet()!=switching or self.allow_stop!=stop):
+                self.message.set_text('Session changed. Check the current mode before trying again.')
+                return
+            if checked:
+                if hidden:
+                    self.end_control('hide')
+                else:
+                    self.command('restore')
+                return
+            self.return_to_tray=hidden
+            if switching:
+                self.switch_to_quiet()
+            elif self.control:
+                self.preset('Quiet')
+                self.command('apply')
+            else:
+                self.launch(True)
+                if self.proc:
+                    # Only the first fresh sample of this authorized helper may apply.
+                    self.tray_auth=(self.proc,stop,core.clock(),time.monotonic())
+                    self.refresh()
+
+        if checked:
+            title='Turn off Quiet?'
+            body='End this run and restore Automatic fan control.'
+            action='Restore Automatic'
+        else:
+            title='Apply Quiet with fan stop?' if stop else 'Apply continuous Quiet?'
+            body=('Restore and verify Automatic before switching. ' if switching else '')
+            if not self.control:
+                body+='Ubuntu will request administrator access. '
+            body+=('Quiet uses experimental controller writes and keeps running in the tray. '
+                   'Close other fan tools. Stay nearby and check rotation. Restore before sleep or shutdown.')
+            action='Apply Quiet'
+        self.confirm(title,body,action,lambda:respond(True),lambda:respond(False))
 
     def can_hide_applied(self):
         s=self.sample or {}
@@ -568,6 +716,7 @@ class DragonBreath(Adw.Application):
             self.win.set_visible(False)
 
     def prepare_sleep(self):
+        self.cancel_tray_request()
         # Drop control privileges after restoration. Never reapply on resume.
         if self.leaving:
             return
@@ -577,6 +726,7 @@ class DragonBreath(Adw.Application):
         self.end_control('sleep')
 
     def end_control(self,finish):
+        self.cancel_tray_request()
         self.switching_quiet=False
         self.leaving=finish
         self.win.set_sensitive(False)
@@ -750,6 +900,7 @@ class DragonBreath(Adw.Application):
     def refresh(self):
         s=self.sample or {}
         active=s.get('active')
+        self.update_tray_quiet()
         preset=next((k for k,v in PROFILES.items() if v==self.values),'Custom')
         if self.values==[list(core.CPU),list(core.GPU)]:
             preset='Stored'
@@ -790,7 +941,7 @@ class DragonBreath(Adw.Application):
         self.restore.set_label({'test':'Cancel trial','boost':'Stop boost','calibrate':'Stop and restore'}.get(active,'Restore original'))
         self.choose.set_sensitive(self.editable() or switch_ready)
         self.library.set_sensitive(not active and not self.waiting)
-        self.hidebtn.set_sensitive((not self.control and self.sample is not None) or self.can_hide_applied())
+        self.hidebtn.set_sensitive((not self.control and (not self.proc or self.sample is not None)) or self.can_hide_applied())
         self.hidebtn.set_tooltip_text('Keep the applied profile and recording active in the tray'
                                      if self.control else 'Minimize monitoring to the system tray')
         self.knobs.set_sensitive(self.editable())
@@ -822,14 +973,19 @@ class DragonBreath(Adw.Application):
             hint='Drag points up or down. Test both curves before applying.'
         self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+hint)
 
-    def confirm(self,title,body,ok,callback):
+    def confirm(self,title,body,ok,callback,cancel=None):
         d=self.alert(title,body)
         d.add_response('no','Cancel')
         d.add_response('yes',ok)
         d.set_default_response('no')
         d.set_close_response('no')
         d.set_response_appearance('yes',Adw.ResponseAppearance.SUGGESTED)
-        d.connect('response',lambda dialog,r:callback() if r=='yes' else None)
+        def respond(_dialog,response):
+            if response=='yes':
+                callback()
+            elif cancel:
+                cancel()
+        d.connect('response',respond)
         self.show_alert(d)
 
     def connect_device(self):
@@ -926,6 +1082,7 @@ class DragonBreath(Adw.Application):
         self.confirm(msg,detail,'Start',lambda:self.command(op))
 
     def launch(self,control):
+        self.tray_auth=None
         self.switching_quiet=False
         old=self.proc
         self.proc=None
@@ -968,6 +1125,7 @@ class DragonBreath(Adw.Application):
             self.disconnect(msg or 'Session ended. Reconnect to check the controller.')
 
     def disconnect(self,msg):
+        self.cancel_tray_request()
         self.switching_quiet=False
         if self.proc:
             self.proc.stdin.close()
@@ -1104,6 +1262,24 @@ class DragonBreath(Adw.Application):
             self.quit_app()
         elif finish=='hide':
             self.minimize()
+        elif self.tray_auth:
+            authorized,stop,started,awake=self.tray_auth
+            self.tray_auth=None
+            elapsed=core.clock()-started
+            slept=elapsed-(time.monotonic()-awake)
+            if (elapsed<90 and slept<0.5 and reply=='read' and p is authorized and self.control and self.allow_stop==stop
+                    and self.quiet_options()==(False,True) and not s['active']):
+                self.preset('Quiet')
+                self.command('apply')
+            else:
+                self.return_to_tray=False
+                self.refresh()
+                if not (s.get('pending') or s.get('warning') or s.get('notice')):
+                    self.message.set_text('Quiet was not applied. Check the readings and try again.')
+        elif reply=='apply' and self.return_to_tray:
+            self.return_to_tray=False
+            if self.can_hide_applied() and 'quiet_floor' in s:
+                self.minimize()
         elif self.switching_quiet:
             # Only an acknowledged restore of our active run can start Quiet.
             # An unrelated read, failure or sleep transition must never apply it.
@@ -1119,6 +1295,10 @@ class DragonBreath(Adw.Application):
             elif s['active']!='apply' or s.get('warning'):
                 self.switching_quiet=False
 
+            if not self.switching_quiet and not self.waiting:
+                self.return_to_tray=False
+                self.update_tray_quiet()
+
     def poll(self):
         if self.proc and self.sample and not self.waiting:
             self.command('read')
@@ -1127,6 +1307,7 @@ class DragonBreath(Adw.Application):
         return not self.closing
 
     def close_window(self,*args):
+        self.cancel_tray_request()
         if self.closing:
             return False
         if self.leaving:
@@ -1168,4 +1349,5 @@ class DragonBreath(Adw.Application):
 if __name__=='__main__':
     if os.geteuid()==0:
         sys.exit('Launch DragonBreath from your regular desktop account.')
-    sys.exit(DragonBreath('--demo' in sys.argv).run([sys.argv[0]]))
+    hidden='--tray' in sys.argv and '--show' not in sys.argv
+    sys.exit(DragonBreath('--demo' in sys.argv,hidden).run([sys.argv[0]]))

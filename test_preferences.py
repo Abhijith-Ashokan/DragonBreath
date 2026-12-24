@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from controller import CPU,GPU
-from preferences import Preferences,START
+from preferences import Preferences,START,LEGACY_START
 
 
 class ProfileTests(unittest.TestCase):
@@ -46,13 +46,22 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(self.prefs.login.exists())
         self.prefs.startup(True)
         self.assertEqual(self.prefs.login.read_text(),START)
-        self.assertIn('Exec=/usr/bin/dragonbreath\n',START)
+        self.assertIn('\nExec=/usr/bin/dragonbreath --tray\n',START)
         self.prefs.startup(False)
         self.assertFalse(self.prefs.login.exists())
+
+    def test_upgrade_opt_in_only(self):
+        self.prefs.migrate_login()
+        self.assertFalse(self.prefs.login.exists())
+        self.prefs.startup(True)
+        self.prefs.login.write_text(LEGACY_START)
+        self.prefs.migrate_login()
+        self.assertEqual(self.prefs.login.read_text(), START)
 
     def test_foreign_login(self):
         self.prefs.startup(True)
         self.prefs.login.write_text('other')
+        self.prefs.migrate_login()
         with self.assertRaises(ValueError):
             self.prefs.startup(False)
         self.assertEqual(self.prefs.login.read_text(),'other')
