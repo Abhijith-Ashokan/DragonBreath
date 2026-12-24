@@ -68,8 +68,9 @@ QUIET_TRIAL = 90
 QUIET_IDLE = 31
 QUIET_CPU = (QUIET_IDLE,) + CPU[1:]
 DOWN_DELAY = 30
-WARM_WINDOW = 5
-WARM_SAMPLES = 3
+WARM_SECONDS = 5
+FAST_TEMP, FAST_DELAY = 46, 10
+LOW_DWELL = 10
 
 
 def quiet_curve(floor):
@@ -95,8 +96,9 @@ class QuietPolicy:
         self.last_sample = None
         self.confirmed = False
         self.deadlines = {}
-        self.warm_times = []
-        self.brief_warmth = False
+        self.warm_since = None
+        self.fast_until = None
+        self.fast_release = False
         self.idle_since = None
         self.window = []
         self.proven = False
@@ -135,35 +137,66 @@ class QuietPolicy:
         return ''
 
     def thermal_floor(self, temp, now, minimum):
-        # The EC already has a 40% step above 50 °C. Only filter the extra
-        # software hold. Never lower the stored curve or filter safety inputs.
-        self.warm_times = [t for t in self.warm_times if now - t <= WARM_WINDOW]
+        """Filter the extra minimum only. Firmware temperature steps stay intact."""
+        moderate = CPU[1]
+        self.fast_release = False
         mild = CPU_T[0] < temp <= CPU_T[1]
-        if mild and (not self.warm_times or now - self.warm_times[-1] >= 0.5):
-            self.warm_times.append(now)
-        self.brief_warmth = mild and len(self.warm_times) < WARM_SAMPLES
-        floor = minimum
-        for threshold, speed in zip(CPU_T, CPU[1:]):
+        if not mild:
+            self.warm_since = None
+        elif self.warm_since is None:
+            self.warm_since = now
+
+        if temp > CPU_T[0]:
+            self.fast_until = None
+            # An active hold must cool continuously. A new mild rise needs
+            # five elapsed seconds, even if it woke a stopped fan.
+            if (not mild or self.floor > moderate or moderate in self.deadlines
+                    or now - self.warm_since >= WARM_SECONDS):
+                self.deadlines[moderate] = None
+            if self.floor >= moderate:
+                minimum = max(minimum, moderate)
+        elif moderate in self.deadlines:
+            if self.deadlines[moderate] is None:
+                self.deadlines[moderate] = now + DOWN_DELAY
+            if temp > FAST_TEMP:
+                self.fast_until = None
+            elif self.fast_until is None:
+                self.fast_until = now + FAST_DELAY
+            normal_done = now >= self.deadlines[moderate]
+            fast_done = self.fast_until is not None and now >= self.fast_until
+            if normal_done or fast_done:
+                self.fast_release = not normal_done
+                del self.deadlines[moderate]
+                self.fast_until = None
+
+        # Each hotter step has its own unfiltered entry and 30 s cooldown.
+        for threshold, speed in zip(CPU_T[1:], CPU[2:]):
             if temp > threshold:
-                if speed == CPU[1] and self.brief_warmth:
-                    # Do not extend an existing timer on a stray warm reading.
-                    # Never drop a running 40% minimum while still above 50 °C.
-                    deadline = self.deadlines.get(speed)
-                    if deadline is not None and now >= deadline:
-                        del self.deadlines[speed]
-                    if self.floor >= speed:
-                        floor = max(floor, speed)
-                    continue
                 self.deadlines[speed] = None
             elif speed in self.deadlines:
                 if self.deadlines[speed] is None:
                     self.deadlines[speed] = now + DOWN_DELAY
                 if now >= self.deadlines[speed]:
                     del self.deadlines[speed]
-            if speed in self.deadlines:
-                floor = max(floor, speed)
 
+        floor = max([minimum, *self.deadlines])
+        if floor > moderate:
+            self.warm_since = None
         return floor
+
+    def thermal_reason(self, now):
+        if self.floor == QUIET_IDLE and self.warm_since is not None:
+            left = math.ceil(self.warm_since + WARM_SECONDS - now)
+            return f'51–57 °C · 40% hold in {left} s if sustained'
+        if self.floor <= QUIET_IDLE:
+            return ''
+        threshold = CPU_T[CPU[1:].index(self.floor)]
+        end = self.deadlines.get(self.floor)
+        if end is None:
+            return f'Cooling above {threshold} °C'
+        if self.floor == CPU[1] and self.fast_until is not None and self.fast_until < end:
+            return f'Hold · ≤{FAST_TEMP} °C for {math.ceil(self.fast_until-now)} s more'
+        return f'Hold after exceeding {threshold} °C · {math.ceil(end-now)} s left'
 
     def trial_error(self, now):
         return '' if self.proven else 'Quiet could not verify stable 31% idle rotation.'
@@ -172,13 +205,8 @@ class QuietPolicy:
         self.floor = self.thermal_floor(temp, now, QUIET_IDLE if self.confirmed else CPU[1])
         if not self.confirmed:
             self.reason = 'Confirming rotation'
-        elif self.brief_warmth and self.floor == QUIET_IDLE:
-            self.reason = 'Above 50 °C · firmware step available'
-        elif self.floor == QUIET_IDLE:
-            self.reason = 'Continuous idle'
         else:
-            end = self.deadlines.get(self.floor)
-            self.reason = 'Cooling' if end is None else f'Step held for {math.ceil(end-now)} s more'
+            self.reason = self.thermal_reason(now) or 'Continuous idle'
         return self.floor
 
 
@@ -197,6 +225,7 @@ class FanStopPolicy(QuietPolicy):
         self.reason = 'Waiting for rest' if trial else 'Fan stop allowed'
         self.rest_since = self.run_since = self.cool_since = None
         self.requested_at = None
+        self.low_since = None
         self.started_trial = False
         self.released = False
         self.cycle_verified = False
@@ -268,16 +297,19 @@ class FanStopPolicy(QuietPolicy):
             self.window.clear()
 
         # Keep every warmer EC step intact, including while confirming rotation.
+        previous = self.floor
         self.floor = self.thermal_floor(temp, now, QUIET_IDLE)
-        if self.floor > QUIET_IDLE:
-            end = self.deadlines.get(self.floor)
-            threshold = CPU_T[CPU[1:].index(self.floor)]
-            self.reason = (f'Cooling above {threshold} °C' if end is None else
-                           f'Hold after exceeding {threshold} °C · {math.ceil(end-now)} s left')
+        if self.floor != QUIET_IDLE:
+            self.low_since = None
+        elif previous > QUIET_IDLE:
+            self.low_since = now
+        reason = self.thermal_reason(now)
+        if reason:
+            self.reason = reason
         elif not self.confirmed:
             self.reason = 'Checking direct start'
-        elif self.brief_warmth:
-            self.reason = 'Above 50 °C · firmware step available'
+        elif self.low_since is not None and now - self.low_since < LOW_DWELL:
+            self.reason = f'31% after cooling · {math.ceil(self.low_since+LOW_DWELL-now)} s left'
         elif now - self.run_since < RUN_MINIMUM:
             self.reason = f'Minimum run · {math.ceil(RUN_MINIMUM-(now-self.run_since))} s left'
         elif self.cool_since is None:
@@ -601,6 +633,9 @@ class Controller:
             raise
 
     def adjust_quiet(self,s,now):
+        # Keep the original fallback deadline if a fast release loses
+        # eligibility between sampling and committing the new table.
+        fallback = self.quiet.deadlines.get(CPU[1])
         target=quiet_curve(self.quiet.update(s['cpu'],now))
         old=self.effective[0]
         if target==old:
@@ -635,11 +670,19 @@ class Controller:
             check(self.quiet.confirmed and 1400<=readings['cr']<=6500
                   and not temperature_fault(readings) and self.now()-now<=3,
                   'Quiet rotation or telemetry changed before the idle step.')
-            if readings['cpu']>CPU_T[0]:
-                # A warm sample arrived during the marker write. Keep the higher
-                # table and restart its delay on the next poll.
-                self.quiet.update(readings['cpu'],self.now())
+            limit = FAST_TEMP if self.quiet.fast_release else CPU_T[0]
+            if readings['cpu'] > limit:
+                # The EC warmed while the recovery record was being saved.
+                # Preserve a still-valid normal cooldown, or restart an active
+                # thermal hold if the new reading exceeds 50 °C.
+                if self.quiet.fast_release or fallback is not None:
+                    self.quiet.deadlines[CPU[1]] = fallback
+                    self.quiet.fast_until = None
                 self.quiet.floor=old[0]
+                self.quiet.thermal_floor(readings['cpu'], self.now(), QUIET_IDLE)
+                self.quiet.reason='Temperature rose during cooldown'
+                if self.policy=='quiet-stop':
+                    self.quiet.cool_since = self.quiet.low_since = None
                 return
         order=range(len(CPU))
         if target[0]>old[0]:
@@ -651,6 +694,13 @@ class Controller:
                 self.io.put(0x72+i,target[i])
         check(self.tables()==(target,GPU),'Quiet curve readback failed.')
         self.effective=(target,GPU)
+        if self.policy == 'quiet-stop':
+            if old[0] > QUIET_IDLE and target[0] == QUIET_IDLE:
+                # The dwell starts only after successful hardware readback.
+                self.quiet.low_since = self.now()
+            if old[0] == 0:
+                s['quiet_start'] = ('trial' if self.active == 'test' else
+                                    'hot' if s['cpu'] > CPU_T[0] else 'early')
 
     def advance_calibration(self):
         cal=self.calibration

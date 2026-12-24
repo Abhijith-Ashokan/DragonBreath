@@ -44,35 +44,119 @@ class SpikeTests(unittest.TestCase):
             self.assertEqual(self.poll(temp)['quiet_floor'],31)
         self.assertEqual(self.io.log,before)
 
-    def test_repeated_bursts_use_standard_hold(self):
-        for temp in (52,39,51,39):
-            self.assertEqual(self.poll(temp)['quiet_floor'],31)
-        self.assertEqual(self.poll(57)['quiet_floor'],40)
-        for _ in range(30):
-            self.assertEqual(self.poll(39)['quiet_floor'],40)
-        self.assertEqual(self.poll(39)['quiet_floor'],31)
+    def hold(self, temp, seconds):
+        for _ in range(seconds):
+            last = self.poll(temp)
+        return last
 
-    def test_isolated_return_does_not_restart_timer(self):
-        for _ in range(3):
-            self.poll(52)
-        for _ in range(20):
-            self.poll(36)
-        self.assertEqual(self.poll(52)['quiet_floor'],40)
-        self.assertIn('9 s left',self.poll(36)['quiet_reason'])
-        for _ in range(8):
-            self.assertEqual(self.poll(36)['quiet_floor'],40)
-        self.assertEqual(self.poll(36)['quiet_floor'],31)
+    def moderate(self):
+        self.assertEqual(self.hold(52, 5)['quiet_floor'], 31)
+        self.assertEqual(self.poll(52)['quiet_floor'], 40)
+
+    def test_repeated_bursts_never_qualify(self):
+        for temp in (52,39,51,39,57,38)*5:
+            self.assertEqual(self.poll(temp)['quiet_floor'],31)
+        self.assertNotIn((0x72,40), self.io.log)
+
+    def test_fractional_clock_and_first_waking_sample(self):
+        self.assertEqual(self.poll(51)['quiet_start'], 'hot')
+        for delta in (1, 1, 1, 1, .99):
+            self.assertEqual(self.poll(57,delta)['quiet_floor'],31)
+        self.assertEqual(self.poll(51,.01)['quiet_floor'],40)
+
+    def test_cool_sample_resets_promotion(self):
+        self.hold(52,5)
+        self.poll(50)
+        self.moderate()
+
+    def test_above_50_resets_both_active_cooldowns(self):
+        self.moderate()
+        self.hold(48,20)
+        self.hold(45,10)
+        self.assertEqual(self.poll(51)['quiet_floor'],40)
+        self.assertIn('30 s left',self.poll(50)['quiet_reason'])
+        self.assertEqual(self.hold(46,10)['quiet_floor'],40)
+        self.assertEqual(self.poll(46)['quiet_floor'],31)
 
     def test_warm_sample_at_expiry_no_negative_countdown(self):
-        for _ in range(3):
-            self.poll(52)
-        for _ in range(30):
-            self.poll(36)
+        self.moderate()
+        self.hold(48,30)
         for _ in range(2):
             last = self.poll(52)
             self.assertEqual(last['quiet_floor'], 40)
             self.assertNotIn('s left', last['quiet_reason'])
-        self.assertEqual(self.poll(36)['quiet_floor'], 31)
+        self.assertEqual(self.hold(50,30)['quiet_floor'],40)
+        self.assertEqual(self.poll(50)['quiet_floor'],31)
+
+    def test_fast_timer_can_reset_without_losing_fallback(self):
+        for first, last in ((20,10),(29,1),(30,0)):
+            with self.subTest(first=first):
+                self.setUp()
+                self.moderate()
+                self.hold(48,first)
+                for _ in range(last):
+                    self.assertEqual(self.poll(38)['quiet_floor'],40)
+                self.assertEqual(self.poll(38)['quiet_floor'],31)
+        self.setUp()
+        self.moderate()
+        for temp in ([45]*9+[48])*3:
+            self.assertEqual(self.poll(temp)['quiet_floor'],40)
+        self.assertEqual(self.poll(48)['quiet_floor'],31)
+
+    def test_rebound_during_fast_release_does_not_lose_fallback(self):
+        from unittest.mock import patch
+        self.moderate()
+        self.hold(48,12)
+        self.hold(45,10)
+        save=self.io.save
+        def warm(record):
+            save(record)
+            self.io.mem[0x68]=48
+        with patch.object(self.io, 'save',warm):
+            self.assertEqual(self.poll(45)['quiet_floor'],40)
+        self.assertEqual(self.io.mem[0x72],40)
+        self.assertIn('7 s left',self.poll(48)['quiet_reason'])
+        self.assertEqual(self.hold(48,7)['quiet_floor'],31)
+
+    def test_hot_exit_forces_full_low_dwell_even_when_stop_eligible(self):
+        self.assertEqual(self.poll(46)['quiet_start'],'early')
+        self.hold(43,65)
+        self.assertEqual(self.poll(58)['quiet_floor'],47)
+        self.assertEqual(self.hold(38,30)['quiet_floor'],47)
+        self.assertEqual(self.poll(38)['quiet_floor'],31)
+        self.assertEqual(self.hold(38,9)['quiet_floor'],31)
+        self.assertEqual(self.poll(38)['quiet_floor'],0)
+        self.assertEqual([v for a,v in self.io.log if a==0x72],[31,47,31,0])
+
+    def test_hot_exit_to_moderate_and_never_delay_heat_during_dwell(self):
+        self.hold(46,65)
+        self.poll(58)
+        self.hold(54,30)
+        self.assertEqual(self.poll(54)['quiet_floor'],40)
+        self.assertEqual(self.hold(41,11)['quiet_floor'],31)
+        self.assertEqual(self.poll(65)['quiet_floor'],54)
+
+    def test_higher_step_resets_mild_entry(self):
+        self.hold(52,5)
+        self.poll(60)
+        self.hold(38,31)
+        self.moderate()
+
+    def test_zero_to_hot_start_and_stop_rearm(self):
+        self.assertEqual(self.poll(58)['quiet_start'],'hot')
+        self.assertEqual(self.hold(38,61)['quiet_floor'],0)
+        self.assertNotIn('quiet_start',self.poll(43))
+        self.assertEqual(self.poll(46)['quiet_start'],'early')
+
+    def test_continuous_mode_uses_fast_release_and_never_stops(self):
+        self.ctrl.restore()
+        self.ctrl.request(dict(op='apply', policy='quiet',
+                               cpu=core.QUIET_CPU, gpu=core.GPU), True)
+        self.hold(39,7)
+        self.moderate()
+        self.assertEqual(self.hold(46,10)['quiet_floor'],40)
+        self.assertEqual(self.poll(46)['quiet_floor'],31)
+        self.assertEqual(self.hold(36,90)['quiet_floor'],31)
 
     def test_close_reads_are_not_separate_seconds_of_heat(self):
         for _ in range(12):

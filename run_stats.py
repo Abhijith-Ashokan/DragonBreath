@@ -64,6 +64,141 @@ def valid(key, value):
 
 
 @dataclass
+class FanStats:
+    """Full-run counters. Keep live sample state out of the saved summary."""
+    stopped_ms: int = 0
+    low_ms: int = 0
+    high_ms: int = 0
+    other_ms: int = 0
+    above_low_ms: int = 0
+    longest_ms: int = 0
+    starts: int = 0
+    early: int = 0
+    hot: int = 0
+    trial: int = 0
+    peak: int = 0
+    peak_sum: int = 0
+    temperatures: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self._previous = None
+        self._high_run = 0
+        self._start_at = None
+        self._start_peak = 0
+
+    @property
+    def covered(self):
+        return self.stopped_ms + self.low_ms + self.high_ms + self.other_ms
+
+    def validate(self, samples, seconds):
+        for key, value in vars(self).items():
+            if key.startswith('_') or key == 'temperatures':
+                continue
+            if type(value) is not int or not 0 <= value <= max(samples*12000, (seconds+1)*1000):
+                raise ValueError('Invalid fan statistic')
+        valid_keys = {str(n) for n in range(10, 111)}
+        if (not isinstance(self.temperatures, dict)
+                or any(k not in valid_keys or type(v) is not int or v < 1
+                       for k,v in self.temperatures.items())
+                or sum(self.temperatures.values()) > samples
+                or self.starts > samples or self.early+self.hot+self.trial > samples
+                or self.peak_sum < self.peak or self.peak > 12000 or self.peak_sum > self.starts*12000
+                or self.covered > (seconds+1)*1000
+                or max(self.longest_ms,self.above_low_ms) > self.high_ms):
+            raise ValueError('Invalid fan summary')
+
+    def observe(self, sample, ms):
+        if valid('cpu',sample.get('cpu')):
+            key = str(sample['cpu'])
+            self.temperatures[key] = self.temperatures.get(key,0) + 1
+        reason = sample.get('quiet_start')
+        if reason == 'early':
+            self.early += 1
+        elif reason == 'hot':
+            self.hot += 1
+        elif reason == 'trial':
+            self.trial += 1
+
+        # A request can coincide with a firmware start or an already moving fan.
+        # Count observed starts only on valid zero-to-positive transitions.
+        rpm = sample.get('cr')
+        previous = self._previous
+        if not valid('cr',rpm):
+            self._previous = self._start_at = None
+            self._high_run = 0
+            return
+        self._previous = (ms, rpm, sample.get('quiet_floor'))
+        if previous is None or not 0 <= ms - previous[0] <= 3000:
+            self._start_at = None
+            self._high_run = 0
+            return
+        then, before, floor = previous
+        delta = ms - then
+        if before == 0:
+            self.stopped_ms += delta
+        elif 1600 <= before <= 2100:
+            self.low_ms += delta
+        elif before > 2200:
+            self.high_ms += delta
+            if floor in (0,31):
+                self.above_low_ms += delta
+            self._high_run += delta
+            self.longest_ms = max(self.longest_ms, self._high_run)
+        else:
+            self.other_ms += delta
+        if rpm <= 2200:
+            self._high_run = 0
+
+        if before == 0 and rpm:
+            self.starts += 1
+            self._start_at, self._start_peak = ms, 0
+        if self._start_at is not None:
+            if not rpm or ms - self._start_at > 5000:
+                self._start_at = None
+            elif rpm > self._start_peak:
+                self.peak_sum += rpm - self._start_peak
+                self._start_peak = rpm
+                self.peak = max(self.peak, rpm)
+
+    def share(self, ms):
+        return f'{ms/self.covered:.1%}' if self.covered else '—'
+
+    def summary(self):
+        return (f'Fan starts  {self.starts}     ·     Stopped  {self.share(self.stopped_ms)}'
+                f'     ·     Above 2,200 RPM  {self.share(self.high_ms)}')
+
+    def details(self):
+        def span(ms):
+            return f'{ms/1000:,.1f} s  ({self.share(ms)})'
+        lines = [f'Observed time   {self.covered/1000:,.1f} s',
+                 f'0 RPM   {span(self.stopped_ms)}',
+                 f'1,600–2,100 RPM   {span(self.low_ms)}',
+                 f'Above 2,200 RPM   {span(self.high_ms)}',
+                 f'Other speeds   {span(self.other_ms)}',
+                 f'Longest stretch above 2,200 RPM   {self.longest_ms/1000:,.1f} s']
+        if self.above_low_ms:
+            lines.append(f'Above 2,200 RPM with a 0% or 31% minimum   {self.above_low_ms/1000:,.1f} s')
+        if self.early or self.hot or self.trial:
+            lines.append(f'Quiet start requests   {self.early} at 46–50 °C   ·   {self.hot} above 50 °C'
+                         + (f'   ·   {self.trial} trial' if self.trial else ''))
+        if self.covered >= 60000:
+            lines.append(f'Observed starts per hour   {self.starts*3600000/self.covered:.1f}')
+        if self.starts:
+            lines.append(f'Startup peaks over 5 s   {self.peak_sum/self.starts:,.0f} RPM average'
+                         f'   ·   {self.peak:,} RPM highest')
+        if self.temperatures:
+            count = sum(self.temperatures.values())
+            average = sum(int(k)*v for k,v in self.temperatures.items()) / count
+            seen = 0
+            for key in sorted(self.temperatures,key=int):
+                seen += self.temperatures[key]
+                if seen*100 >= count*95:
+                    break
+            lines.append(f'CPU temperature   {average:.1f} °C average   ·   {key} °C at the 95th percentile')
+        return '\n'.join(lines)
+
+
+@dataclass
 class Run:
     profile: str
     kind: str
@@ -73,6 +208,7 @@ class Run:
     ranges: dict = field(default_factory=dict)
     interrupted: bool = False
     trace: list = field(default_factory=list)
+    fan: FanStats | None = None
 
     def observe(self, sample):
         self.samples += 1
@@ -117,6 +253,12 @@ class Run:
                 and type(self.interrupted) is bool and isinstance(self.ranges, dict)):
             raise ValueError('Invalid run')
         datetime.fromisoformat(self.started)
+        if self.fan is not None:
+            if isinstance(self.fan, dict):
+                self.fan = FanStats(**self.fan)
+            if not isinstance(self.fan, FanStats):
+                raise ValueError('Invalid fan statistics')
+            self.fan.validate(self.samples, self.seconds)
         if not isinstance(self.trace, list) or len(self.trace) > TRACE_LIMIT:
             raise ValueError('Invalid history length')
         for row in self.trace:
@@ -140,7 +282,7 @@ class RunHistory:
         self.writable = True
         try:
             if self.path.exists():
-                if self.path.stat().st_size > 1048576:
+                if self.path.stat().st_size > 2097152:
                     raise ValueError('Oversized history')
                 rows = json.loads(self.path.read_text(encoding='utf-8'))
                 if not isinstance(rows, list) or len(rows) > LIMIT:
@@ -163,7 +305,11 @@ class RunHistory:
             self.start = time.monotonic()
             self.current = Run('Cooler Boost' if kind == 'boost' else profile,
                                kind, datetime.now().astimezone().isoformat(timespec='seconds'))
-        self.current.seconds = int(time.monotonic() - self.start)
+        elapsed = time.monotonic() - self.start
+        self.current.seconds = int(elapsed)
+        if self.current.fan is None:
+            self.current.fan = FanStats()
+        self.current.fan.observe(sample, int(elapsed * 1000))
         self.current.observe(sample)
 
     def finish(self, interrupted=False):

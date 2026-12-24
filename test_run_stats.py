@@ -152,3 +152,97 @@ class RunTests(unittest.TestCase):
         self.assertIsNone(sensor.read())
         (chip/'temp2_input').unlink()
         self.assertIsNone(IntelPackage(root).read())
+
+
+class FanStatisticsTests(unittest.TestCase):
+    def setUp(self):
+        from run_stats import FanStats
+        self.fan = FanStats()
+
+    def sample(self, ms, rpm, cpu=36, floor=31, reason=None):
+        self.fan.observe(dict(cr=rpm, cpu=cpu, quiet_floor=floor, quiet_start=reason), ms)
+
+    def test_irregular_sampling_and_exact_band_edges(self):
+        for ms,rpm in [(0,0),(500,1600),(1500,2100),(2500,2200),
+                       (3000,2201),(5000,2402),(6000,0)]:
+            self.sample(ms,rpm)
+        self.assertEqual(self.fan.covered,6000)
+        self.assertEqual(self.fan.stopped_ms,500)
+        self.assertEqual(self.fan.low_ms,2000)
+        self.assertEqual(self.fan.other_ms,500)
+        self.assertEqual(self.fan.high_ms,3000)
+        self.assertEqual(self.fan.longest_ms,3000)
+        self.assertIn('50.0%', self.fan.summary())
+
+    def test_request_can_precede_or_follow_rotation(self):
+        self.sample(0,0,floor=0)
+        self.sample(1000,0,reason='early')
+        self.sample(2000,1850)
+        self.sample(3000,0,floor=0)
+        self.sample(4000,2420,floor=0)
+        self.sample(5000,2380,reason='hot')
+        self.sample(6000,2400,floor=40)
+        self.sample(7000,2400,floor=40)
+        self.assertEqual((self.fan.early,self.fan.hot,self.fan.starts),(1,1,2))
+        self.assertEqual(self.fan.above_low_ms,2000)
+        self.assertEqual(self.fan.high_ms,3000)
+        self.assertEqual(self.fan.peak_sum,4270)
+        self.assertIn('2,135 RPM average',self.fan.details())
+
+    def test_startup_peak_is_limited_to_first_five_seconds(self):
+        self.sample(0,1900,reason='early')
+        self.sample(1000,0)
+        self.sample(2000,1800)
+        self.sample(4000,1850)
+        self.sample(7000,2025)
+        self.sample(7001,2500)
+        self.assertEqual(self.fan.peak,2025)
+        self.assertEqual(self.fan.starts,1)
+        self.assertIn('1 at 46–50',self.fan.details())
+
+    def test_gaps_and_invalid_rpm_never_infer_a_start(self):
+        for ms,rpm in [(0,0),(1000,1),(2000,1800),(3000,0),(6100,2400),
+                       (7100,2400),(11100,2400),(12100,0)]:
+            self.sample(ms,rpm)
+        self.assertEqual(self.fan.starts,0)
+        self.assertEqual(self.fan.covered,3000)
+        self.assertEqual(self.fan.longest_ms,1000)
+
+    def test_summary_survives_trace_rollover_and_restart(self):
+        with tempfile.TemporaryDirectory() as base:
+            runs=RunHistory(base)
+            for i in range(201):
+                with patch('run_stats.time.monotonic',return_value=i):
+                    runs.update(dict(active='apply',cpu=54 if i<10 else 40,cr=0 if i==0 else 1850,
+                                     quiet_start='early' if i==1 else None), 'Quiet')
+            with patch('run_stats.time.monotonic',return_value=201):
+                runs.finish()
+            run=RunHistory(base).completed[0]
+            self.assertEqual(run.trace[0][0],21)
+            self.assertEqual(run.fan.starts,1)
+            self.assertEqual(run.fan.early,1)
+            self.assertEqual(run.fan.covered,200000)
+            self.assertIn('40 °C at the 95th',run.fan.details())
+            self.assertIn('18.0',run.fan.details())
+
+    def test_legacy_and_invalid_run_summaries(self):
+        import json
+        with tempfile.TemporaryDirectory() as base:
+            runs=RunHistory(base)
+            runs.update(dict(active='apply',cpu=46,cr=1850),'Quiet')
+            runs.finish()
+            rows=json.loads(runs.path.read_text())
+            rows[0].pop('fan')
+            runs.path.write_text(json.dumps(rows))
+            self.assertIsNone(RunHistory(base).completed[0].fan)
+            for invalid in ({'high_ms':-1},{'starts':True},{'peak':99999},
+                            {'temperatures':{'nan':1}},'unexpected'):
+                rows[0]['fan']=invalid
+                runs.path.write_text(json.dumps(rows))
+                self.assertFalse(RunHistory(base).writable)
+
+    def test_no_readings_and_trial_requests(self):
+        self.sample(0,0,cpu=255,reason='trial')
+        self.assertEqual(self.fan.trial,1)
+        self.assertNotIn('average',self.fan.details())
+        self.assertIn('—',self.fan.summary())

@@ -44,7 +44,11 @@ if '--spike' in sys.argv:
     assert any(row[1]==52 and row[3]>2200 and row[6]==31 for row in a.runs.completed[0].trace)
     assert all(row[2] is None for row in a.runs.completed[0].trace)
     a.close_window()
-    print('Brief spike, fan stop, sustained heat and trace passed')
+    stats = a.runs.completed[0].fan
+    assert stats.starts == stats.hot == 2 and stats.early == 0, stats
+    assert stats.high_ms > stats.above_low_ms > 0 and stats.low_ms > 0
+    assert stats.peak > 2200 and stats.stopped_ms > 0
+    print('Brief spike, fan stop, sustained heat, stats and trace passed', stats.details())
     sys.exit(0)
 if '--calibrate' in sys.argv:
     a.command('calibrate')
@@ -89,8 +93,7 @@ if '--quiet' in sys.argv:
     wait(lambda:a.sample.get('quiet_floor')==40)
     wait(lambda:a.sample.get('quiet_floor')==47,20)
     assert a.display_row(0)[:3]==(47,47,47)
-    wait(lambda:a.sample.get('quiet_floor')==40,45)
-    wait(lambda:a.sample.get('quiet_floor')==31,20)
+    wait(lambda:a.sample.get('quiet_floor')==31,50)
     assert a.display_row(0)[0]==31
     wait(lambda:a.sample['approved'],70)
     assert a.sample['approved_policy']=='quiet' and a.sample['original']

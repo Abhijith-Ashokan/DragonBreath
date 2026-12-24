@@ -2,18 +2,20 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.6 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.7 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.6
+## New in v0.4.7
 
-Quiet no longer adds a 30-second hold at 40% for an isolated jump to 51–57 °C. Both Quiet variants keep the original firmware fan curve. The fan may still briefly reach about 2,400 RPM. Three warm samples in five seconds trigger the usual hold, and readings above 57 °C activate higher cooling immediately. See [Quiet timing](docs/guide.md#brief-temperature-spikes).
+Quiet starts at 46 °C as before. A mild spike now needs **five continuous seconds at 51–57 °C** to add a 40% minimum. The hold can end after **10 seconds at or below 46 °C** or **30 seconds at or below 50 °C**, whichever comes first. After a higher minimum, Quiet with fan stop requests 31% for at least 10 seconds before allowing a normal stop.
 
-Open **Run history → Sensor history** to compare embedded-controller and Intel CPU temperatures, the requested minimum and actual fan speeds. The latest 180 samples per run stay on this computer. The Intel reading is optional and used only for comparison.
+MSI firmware can still spin the fan up briefly above 50 °C. Higher cooling remains immediate from 58 °C. See [Quiet timing](docs/guide.md#brief-temperature-spikes).
+
+Open **Run history → CPU fan statistics** to compare observed starts, startup peaks, time stopped and time above 2,200 RPM across the full run. **Sensor history** still shows the latest 180 samples, including the optional Intel package reading.
 
 ## Applying Quiet
 
@@ -47,7 +49,7 @@ Live calibration makes experimental controller writes below the usual idle reque
 
 On a laptop where fan stop has yet to be verified, try the optional **Test 2 min** at idle to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
 
-Continuous Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. After sustained heating, Quiet holds higher steps for 30 seconds after the temperature drops back to the corresponding breakpoint or lower. RPM depends on the laptop.
+Continuous Quiet keeps the CPU fan spinning during light work. It briefly requests 40% to establish rotation and then requests 31% up to 50 °C. Higher steps can take effect immediately. Steps above 40% retain their 30-second cooldown after the temperature drops back to the corresponding breakpoint or lower. RPM depends on the laptop.
 
 For continuous Quiet, clear **Allow fan stop**. The optional **Test 90 s** checks for stable idle rotation. The trial restores Automatic first, so a change of speed at the end is expected. Read [Quiet timing and limits](docs/guide.md#adaptive-quiet) before testing.
 
@@ -89,7 +91,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.6_all.deb
+sudo apt install ./gl63-fans_0.4.7_all.deb
 dragonbreath --demo
 ```
 

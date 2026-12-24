@@ -320,6 +320,15 @@ class DragonBreath(Adw.Application):
             title.set_wrap(True)
             date=label('','dim-label gl-note')
             cpu,gpu=label(),label()
+            overview=label('','gl-note')
+            overview.set_wrap(True)
+            details=Gtk.Expander(label='CPU fan statistics')
+            stats=label('','gl-note')
+            stats.set_wrap(True)
+            stats.set_selectable(True)
+            details.set_child(stats)
+            overview.set_visible(run.fan is not None)
+            details.set_visible(run.fan is not None)
             trace=Gtk.Expander(label='Sensor history')
             trace.set_visible(bool(run.trace))
             text=label('','monospace gl-note')
@@ -332,17 +341,20 @@ class DragonBreath(Adw.Application):
             trace.set_child(add(box(True,4),note,header,scroll))
             trace.connect('notify::expanded',lambda exp,_,r=run,out=text:
                           out.set_text(r.trace_text()) if exp.get_expanded() else None)
-            fields=(title,date,cpu,gpu,trace,text)
+            fields=(title,date,cpu,gpu,trace,text,overview,stats)
             if run is self.runs.current:
                 self.live_log=fields
             self.fill_run(run,fields)
-            listing.append(add(box(True,4,('card','gl-card')), title,date,cpu,gpu,trace))
+            listing.append(add(box(True,4,('card','gl-card')), title,date,cpu,gpu,overview,details,trace))
         if not self.runs.current and not self.runs.completed:
             listing.append(label('Your first trial or applied profile will appear here.'))
         self.log_list.set_child(listing)
 
     def fill_run(self,run,fields):
-        title,date,cpu,gpu,trace,text=fields
+        title,date,cpu,gpu,trace,text,overview,stats=fields
+        if run.fan is not None:
+            overview.set_text(run.fan.summary())
+            stats.set_text(run.fan.details())
         if trace.get_expanded():
             text.set_text(run.trace_text())
         title.set_text(('Live · ' if run is self.runs.current else '')+run.heading())
@@ -828,12 +840,12 @@ class DragonBreath(Adw.Application):
                               'checks rotation and waits for a full stop before restoring Automatic. '
                               if op=='test' else 'The CPU fan can stay off until 46 °C, then starts directly at 31%. ')
             detail+=('After at least a minute of rotation and 30 seconds at or below 41 °C, the CPU fan may stop. '
-                     'Higher steps remain available above 50 °C. Firmware may briefly spin faster. '
+                     'Firmware can speed up above 50 °C. A sustained rise to 51–57 °C adds a 40% hold after 5 seconds. '
                      'Stop if the fan struggles to start. The percentages below show the running curve.')
         elif op!='boost' and self.policy()=='quiet':
             msg='Test Quiet for 90 seconds?' if op=='test' else 'Apply continuous Quiet?'
             detail+='\n\nQuiet starts at 40% to confirm rotation, then requests 31% up to 50 °C. ' \
-                    'The CPU fan stays on at idle. Higher steps can fall after 30 seconds. ' \
+                    'The CPU fan stays on at idle. The 40% hold can end after 10 seconds at or below 46 °C. ' \
                     'The GPU curve stays unchanged. Stop if the fan stalls or pulses.'
             if op=='test':
                 detail+=' Stay at idle for 90 seconds. The trial checks sustained rotation and restores Automatic.'
