@@ -30,7 +30,11 @@ a.history_mode()
 if '--spike' in sys.argv:
     a.command('apply')
     wait(lambda:a.sample.get('quiet_floor')==0)
-    wait(lambda:a.sample['cpu']==52,9)
+    wait(lambda:a.sample['cpu']==48,4)
+    assert a.sample['quiet_floor']==0 and 'start in' in a.sample['quiet_reason']
+    wait(lambda:a.sample['cpu']==36,4)
+    assert a.sample['quiet_floor']==0 and a.runs.current.fan.starts==0
+    wait(lambda:a.sample['cpu']==52,5)
     assert a.sample['quiet_floor']==31 and a.sample['cr']>2200
     wait(lambda:a.sample['cpu']==36,4)
     assert a.sample['quiet_floor']==31 and 1600<a.sample['cr']<2100

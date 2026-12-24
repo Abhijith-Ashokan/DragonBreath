@@ -224,7 +224,7 @@ class DragonBreath(Adw.Application):
         self.knobs.set_visible(False)
         self.stop_toggle=Gtk.CheckButton(label='Allow fan stop',active=self.allow_stop)
         self.stop_toggle.connect('toggled',self.stop_changed)
-        self.stop_toggle.set_tooltip_text('Quiet only · Start at 46 °C and allow a stop after sustained cooling.')
+        self.stop_toggle.set_tooltip_text('Quiet only · Start after 3 seconds at 46–50 °C or immediately above 50 °C.')
         details=add(box(),self.description,self.stop_toggle,self.precise)
         self.editor=add(box(True,4,('card','gl-card')),row,details,self.plot,self.knobs)
         self.boost=button('Cooler Boost · 60 s',lambda:self.ask('boost'))
@@ -696,7 +696,7 @@ class DragonBreath(Adw.Application):
         self.stop_toggle.set_visible(self.policy()!='fixed')
         self.stop_toggle.set_sensitive(self.editable() and not self.drag)
         self.description.set_text(preset+'   ·   '+{
-            'Quiet':('Start at 46 °C · 31% running · Stop after cooling to 41 °C' if fan_stop else
+            'Quiet':('46–50 °C for 3 s · 31% running · Stop after cooling to 41 °C' if fan_stop else
                      '31% at idle after a 40% start · Higher speeds above 50 °C · GPU curve unchanged.'),
             'Stored':'Fixed factory curves. Select Quiet for adaptive timing.',
             'Steady':'Keeps the CPU at 40% through the first step. GPU stays on its stored curve.',
@@ -838,7 +838,7 @@ class DragonBreath(Adw.Application):
             msg='Test Quiet with fan stop?' if op=='test' else 'Apply Quiet with fan stop?'
             detail+='\n\n'+('Stay idle for two minutes. The test waits for zero RPM, requests a direct 31% start, '
                               'checks rotation and waits for a full stop before restoring Automatic. '
-                              if op=='test' else 'The CPU fan can stay off until 46 °C, then starts directly at 31%. ')
+                              if op=='test' else 'From rest, Quiet requests 31% after 3 continuous seconds at 46–50 °C. Above 50 °C it responds immediately. ')
             detail+=('After at least a minute of rotation and 30 seconds at or below 41 °C, the CPU fan may stop. '
                      'Firmware can speed up above 50 °C. A sustained rise to 51–57 °C adds a 40% hold after 5 seconds. '
                      'Stop if the fan struggles to start. The percentages below show the running curve.')

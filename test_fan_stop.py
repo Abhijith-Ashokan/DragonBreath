@@ -56,7 +56,7 @@ class FanStopTests(unittest.TestCase):
         self.assertEqual(self.apply()['quiet_floor'],0)
         self.assertEqual(self.advance(1800,temp=45)['quiet_floor'],0)
         for _ in range(3):
-            self.assertEqual(self.advance(temp=46)['quiet_floor'],31)
+            self.assertEqual(self.advance(4,temp=46)['quiet_floor'],31)
             self.assertEqual(self.advance(60,temp=39)['quiet_floor'],31)
             self.assertEqual(self.advance()['quiet_floor'],0)
             for rpm in (1859,1730,1540,1450,0):
@@ -68,7 +68,7 @@ class FanStopTests(unittest.TestCase):
 
     def test_cool_interval_must_be_continuous(self):
         self.apply()
-        self.advance(temp=46)
+        self.advance(4,temp=46)
         self.advance(65,temp=43)
         self.advance(29,temp=41)
         self.advance(temp=42)
@@ -94,7 +94,7 @@ class FanStopTests(unittest.TestCase):
 
     def test_failure_after_approved_start(self):
         self.apply()
-        self.advance(temp=46)
+        self.advance(4,temp=46)
         state=self.advance(5,temp=47,rpm=0)
         self.assertIn('did not start',state['notice'])
         self.assertIsNone(state['approved'])
@@ -210,9 +210,12 @@ class DirectQuietTests(unittest.TestCase):
     def test_direct_start_failure_restores(self):
         self.io.mem[0x68]=46
         state=self.x.request(command('apply'),True)
-        self.assertEqual(state['quiet_floor'],31)
-        for self.now in range(1,6):
+        self.assertEqual(state['quiet_floor'],0)
+        for self.now in range(1,8):
             state=self.x.tick()
+            self.assertEqual(state['quiet_floor'],0 if self.now < 3 else 31)
+        self.now=8
+        state=self.x.tick()
         self.assertEqual(state['mode'],c.AUTO)
         self.assertTrue(state['original'])
         self.assertIn('did not start',state['notice'])

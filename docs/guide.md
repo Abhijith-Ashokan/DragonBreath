@@ -46,7 +46,7 @@ Both Quiet variants keep the original temperature breakpoints and GPU curve. The
 
 The helper uses elapsed time between EC samples. The Intel sensor is for comparison only. The status line shows the active timer. A higher cooling request always takes priority over a timer.
 
-For example, after a short rise from 36 °C to 52 °C and back, the fan can briefly speed up, then return to the 31% running request. Try **Apply profile** in the default Quiet demo to see a short burst after five seconds and a longer one after 78 seconds.
+For example, after a short rise from 36 °C to 52 °C and back, the fan can briefly speed up, then return to the 31% running request. Try **Apply profile** in the default Quiet demo. A two-second rise to 48 °C leaves the fan stopped. A brief spike to 52 °C follows at five seconds, then a longer one at 78 seconds.
 
 ### Optional continuous airflow trial
 
@@ -69,6 +69,8 @@ A steady request causes no repeated writes. The helper records the previous and 
 
 ### Allow fan stop
 
+When applied with **Allow fan stop** checked, Quiet waits three elapsed seconds in the 46–50 °C band before requesting 31% from a zero minimum. The first reading starts the timer at zero. For example, 46, 49, 48 and 50 °C sampled one second apart qualify on the fourth reading. A dip to 45 °C resets the timer. A jump to 51 °C or above bypasses it and the higher firmware steps remain available. This delay only affects starting the fan. The optional two-minute trial still deliberately tests startup on a cool laptop.
+
 The default Quiet setting requests 31% directly from rest without the usual 40% startup request. A fan that can keep spinning at 31% may have trouble starting there. The firmware may still use a faster startup pulse or start the fan on its own.
 
 1. Try `dragonbreath --demo` first. Choose **Quiet**, leave **Allow fan stop** checked and click **Test 2 min**.
@@ -79,7 +81,7 @@ The default Quiet setting requests 31% directly from rest without the usual 40% 
 | Applied CPU condition | Requested behavior |
 |---|---|
 | Stopped below 46 °C | Allow the fan to remain off |
-| Reaches 46–50 °C | Start directly at 31% |
+| 46–50 °C continuously for 3 seconds | Request 31% if still in this band |
 | Above 50 °C | Allow higher steps immediately. See [brief temperature spikes](#brief-temperature-spikes) for hold timing |
 | Running between 42 and 45 °C | Keep running |
 | At or below 41 °C for 30 consecutive seconds and running for at least 60 seconds | Allow a normal stop once the 31% interval below has also been satisfied |
@@ -125,7 +127,7 @@ During a trial or applied session the cards show **Run min–max** for each chip
 - The ranges span all accepted samples in that run, independently of the 60-sample graph. Polling is roughly once per second and can miss brief peaks. A stopped fan counts as 0 RPM. A dash indicates missing valid observations. Values outside 10–110 °C or outside 400–12,000 RPM except zero are excluded from the respective range.
 - **CPU fan statistics** covers the full run, even after the 180-sample history rolls over. It shows time stopped, time at 1,600–2,100 RPM, time above 2,200 RPM and other speeds. The longest stretch above 2,200 RPM and any time above that speed with a 0% or 31% minimum help identify prolonged noise. RPM is a proxy for sound. The CPU average and 95th percentile use valid EC samples.
 - Time estimates use the previous CPU RPM up to the next valid sample. Invalid RPM readings and gaps over three seconds break continuity. Observed starts count transitions from zero to a positive RPM. The hourly rate appears after one minute of observed time. Startup peaks cover the first five seconds from observed rotation, ending earlier if the fan stops, sampling breaks or the run ends.
-- Quiet start requests count verified changes from a zero minimum to a running minimum, grouped by the triggering EC reading (46–50 °C or above 50 °C) or a supervised trial. The fan may already be turning. A request and an observed start can occur independently. Older runs retain their original summaries.
+- Quiet start requests count verified changes from a zero minimum to a running minimum, grouped by the triggering EC reading (46–50 °C or above 50 °C) or a supervised trial. Canceled countdowns do not count as requests. The fan may already be turning. A request and an observed start can occur independently. Older runs retain their original summaries. To compare v0.4.7 and v0.4.8, use similar workloads and power settings. Check observed starts per hour alongside startup peaks and time above 2,200 RPM. A delayed request can still coincide with a faster firmware start.
 - Expand **Sensor history** for a time-aligned view of the last 180 samples of each new run, newest first. The first column is elapsed seconds. **EC** shows the CPU temperature used by DragonBreath. **Intel** is the CPU package temperature from the Linux [coretemp](https://docs.kernel.org/hwmon/coretemp.html) driver, if available. The **Min %** column shows DragonBreath’s CPU minimum for Quiet. The other columns show actual CPU RPM, GPU temperature and GPU RPM.
 - The CPU card also shows the Intel package temperature during live monitoring. The package and EC sensors can update at different times. A single disagreement does not establish a sensor fault. Compare several peaks and nearby samples. The Intel reading never changes a fan request. It is absent in demo mode.
 - The last 50 summaries and their sample histories are saved locally when runs end, under `$XDG_STATE_HOME/dragonbreath/runs.json` (normally `~/.local/state/dragonbreath/runs.json`). Demo results are temporary. To clear history, quit and remove that file. Older summaries remain readable without sample history.

@@ -42,7 +42,10 @@ class Sim(Dummy):
                 and self.record.get('policy')=='quiet-stop'):
             # Model the EC stepping to 40% on its own for a brief burst.
             age = (t-self.start) % 160
-            self.mem[0x68] = 52 if 5 <= age < 6.5 or 78 <= age < 86 else 36
+            if 1 <= age < 3:
+                self.mem[0x68] = 48  # A short mild rise should leave Quiet at rest.
+            else:
+                self.mem[0x68] = 52 if 5 <= age < 6.5 or 78 <= age < 86 else 36
         elif self.record and (self.record['kind']=='calibrate' or self.record.get('policy')=='quiet-stop'):
             self.mem[0x68]=round(39+2*math.sin(t/6))
         elif auto:

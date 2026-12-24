@@ -2,16 +2,18 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.7 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.8 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.7
+## New in v0.4.8
 
-Quiet starts at 46 °C as before. A mild spike now needs **five continuous seconds at 51–57 °C** to add a 40% minimum. The hold can end after **10 seconds at or below 46 °C** or **30 seconds at or below 50 °C**, whichever comes first. After a higher minimum, Quiet with fan stop requests 31% for at least 10 seconds before allowing a normal stop.
+With **Quiet → Allow fan stop** applied, DragonBreath waits for **three continuous seconds at 46–50 °C** before requesting a CPU fan start at 31%. The status line shows the countdown. A cooler sample cancels it. A reading **above 50 °C** bypasses the wait immediately. Continuous Quiet and the optional supervised trial keep their existing startup behavior.
+
+As in v0.4.7, Quiet needs **five continuous seconds at 51–57 °C** to add a 40% minimum. The hold can end after **10 seconds at or below 46 °C** or **30 seconds at or below 50 °C**, whichever comes first. After a higher minimum, Quiet with fan stop requests 31% for at least 10 seconds before allowing a normal stop.
 
 MSI firmware can still spin the fan up briefly above 50 °C. Higher cooling remains immediate from 58 °C. See [Quiet timing](docs/guide.md#brief-temperature-spikes).
 
@@ -42,7 +44,7 @@ Live calibration makes experimental controller writes below the usual idle reque
 
 | Profile | CPU behavior at idle | GPU curve | Trial |
 |---|---|---|---|
-| Quiet · Fan stop (default) | Allows zero RPM, requests 31% at 46 °C and speeds up above 50 °C | Original | Optional 2 min |
+| Quiet · Fan stop (default) | Allows zero RPM, requests 31% after 3 s at 46–50 °C and responds immediately above 50 °C | Original | Optional 2 min |
 | Quiet · Continuous | Starts at 40%, then holds 31% continuously at low temperatures | Original | Optional 90 s |
 | Steady | Requests at least 40% continuously | Original | 30 s |
 | Performance | Requests at least 42% | Starts at 53% | 30 s |
@@ -91,7 +93,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.7_all.deb
+sudo apt install ./gl63-fans_0.4.8_all.deb
 dragonbreath --demo
 ```
 

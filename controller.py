@@ -212,6 +212,7 @@ class QuietPolicy:
 
 STOP_TRIAL = 120
 START_TEMP, STOP_TEMP = 46, 41
+START_DELAY = 3
 RUN_MINIMUM, COOL_INTERVAL = 60, 30
 REST_INTERVAL = 3
 
@@ -224,6 +225,7 @@ class FanStopPolicy(QuietPolicy):
         self.floor = 0
         self.reason = 'Waiting for rest' if trial else 'Fan stop allowed'
         self.rest_since = self.run_since = self.cool_since = None
+        self.start_since = None
         self.requested_at = None
         self.low_since = None
         self.started_trial = False
@@ -275,6 +277,22 @@ class FanStopPolicy(QuietPolicy):
     def rested(self, now):
         return self.rest_since is not None and now - self.rest_since >= REST_INTERVAL
 
+    def start_ready(self, temp, now):
+        """Qualify only a mild wake from a zero floor in applied Quiet."""
+        if temp > CPU_T[0]:
+            return True
+        if temp < START_TEMP:
+            self.start_since = None
+            self.reason = 'Fan stop allowed · waiting for 46 °C'
+            return False
+        if self.start_since is None:
+            self.start_since = now
+        remaining = START_DELAY - (now - self.start_since)
+        if remaining > 0:
+            self.reason = f'46–50 °C · start in {math.ceil(remaining)} s if sustained'
+            return False
+        return True
+
     def update(self, temp, now):
         if not self.floor:
             # One deliberate idle start per trial. Applied sessions wait for heat.
@@ -284,10 +302,10 @@ class FanStopPolicy(QuietPolicy):
                 if self.cycle_verified:
                     self.reason = 'Start and stop verified'
             else:
-                start = temp >= START_TEMP
-                self.reason = 'Fan stop allowed · start at 46 °C'
+                start = self.start_ready(temp, now)
             if not start:
                 return 0
+            self.start_since = None
             self.started_trial = self.trial
             self.requested_at = now
             self.rest_since = None
@@ -653,6 +671,13 @@ class Controller:
             if self.active=='test':
                 check(readings['cr']==0 and readings['cpu']<START_TEMP and target[0]==QUIET_IDLE,
                       'CPU fan no longer at rest. Retry at idle.')
+            elif s['cpu'] <= CPU_T[0] and readings['cpu'] < START_TEMP:
+                # The last sample fell out of band during the recovery save.
+                # No curve byte has changed. Require a fresh full interval.
+                self.quiet.floor = 0
+                self.quiet.requested_at = None
+                self.quiet.reason = 'Cooled before startup · waiting for 46 °C'
+                return
         elif target[0]==0:
             readings=self.readings()
             check(self.policy=='quiet-stop' and not temperature_fault(readings)
