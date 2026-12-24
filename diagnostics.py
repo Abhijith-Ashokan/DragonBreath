@@ -1,0 +1,232 @@
+"""Diagnostic-only analysis and export. No hardware access or control decisions."""
+import csv
+from dataclasses import dataclass, field
+import io
+from typing import NamedTuple
+
+from controller import agree, fan_rpm
+
+WINDOW = 5
+MAX_EVENTS = 12
+RECENT = 180
+REQUESTS = ('early', 'hot', 'trial')
+EVENTS = ('CPU start', 'Possible firmware start', 'GPU start', 'CPU recheck',
+          'GPU recheck', 'CPU high startup', 'GPU high startup')
+
+
+def checked(periods):
+    """Return a corroborated speed and the evidence for it, never invent a stop."""
+    speeds = [fan_rpm(t) for t in periods]
+    for i, first in enumerate(speeds):
+        for other in speeds[i+1:]:
+            if (agree(first, other) and (first == 0 or 400 <= first <= 12000)
+                    and (other == 0 or 400 <= other <= 12000)):
+                return first, 'matched' if i == 0 else 'replaced'
+    return None, 'unavailable' if len(periods) < 2 else 'disputed'
+
+
+class Row(NamedTuple):
+    number: int
+    ms: int
+    cpu: int
+    intel: int | None
+    gpu: int
+    watts: float | None
+    minimum: int | None
+    cpu_pct: int | None
+    gpu_pct: int | None
+    cpu_periods: list
+    gpu_periods: list
+    request: str | None
+    events: list
+
+    def validate(self, samples, seconds):
+        def integer(v, limit):
+            return type(v) is int and 0 <= v <= limit
+        if not (integer(self.number, samples) and self.number > 0
+                and integer(self.ms, (seconds+1)*1000)
+                and integer(self.cpu, 255) and integer(self.gpu, 255)
+                and (self.intel is None or integer(self.intel, 110))
+                and all(v is None or integer(v, 100)
+                        for v in (self.minimum, self.cpu_pct, self.gpu_pct))
+                and (self.watts is None or (type(self.watts) in (float,int)
+                                            and 0 <= self.watts <= 250))
+                and all(type(p) is list and 1 <= len(p) <= 3 and
+                        all(integer(t, 65535) for t in p)
+                        for p in (self.cpu_periods, self.gpu_periods))
+                and self.request in (*REQUESTS, None)
+                and type(self.events) is list and len(self.events) <= len(EVENTS)
+                and all(tag in EVENTS for tag in self.events)):
+            raise ValueError('Invalid diagnostic reading')
+
+    def csv_fields(self):
+        values = [self.number, self.ms, self.cpu, self.intel, self.gpu, self.watts,
+                  self.minimum, self.cpu_pct, self.gpu_pct, self.request,
+                  ' | '.join(self.events)]
+        for periods in (self.cpu_periods, self.gpu_periods):
+            values.extend([fan_rpm(periods[0]), *checked(periods), *periods,
+                           *([None]*(3-len(periods)))])
+        return values
+
+
+def display(value):
+    return '—' if value is None else str(value)
+
+
+@dataclass
+class Diagnostics:
+    recent: list = field(default_factory=list)
+    windows: list = field(default_factory=list)
+    verified_peaks: list = field(default_factory=lambda: [None, None])
+    disagreements: list = field(default_factory=lambda: [0, 0])
+    missing: list = field(default_factory=lambda: [0, 0])
+    possible: int = 0
+
+    def __post_init__(self):
+        self._start = [None, None]
+        self._ends = []
+
+    def validate(self, samples, seconds):
+        for counts, limit in ((self.disagreements,samples), (self.missing,samples),
+                              (self.verified_peaks,12000)):
+            if (not isinstance(counts,list) or len(counts)!=2 or
+                    any(not (counts is self.verified_peaks and n is None) and
+                        (type(n) is not int or not 0 <= n <= limit) for n in counts)):
+                raise ValueError('Invalid diagnostic totals')
+        if (type(self.possible) is not int or not 0 <= self.possible <= samples
+                or not isinstance(self.windows,list) or len(self.windows)>MAX_EVENTS):
+            raise ValueError('Invalid event history')
+        for rows, limit in [(self.recent, RECENT)] + [(w, 2*WINDOW+1) for w in self.windows]:
+            if not isinstance(rows,list) or not 1 <= len(rows) <= limit:
+                raise ValueError('Invalid diagnostic window')
+            previous = 0
+            for i, fields in enumerate(rows):
+                if not isinstance(fields,(list,Row)):
+                    raise ValueError('Invalid diagnostic row')
+                row = Row(*fields)
+                row.validate(samples,seconds)
+                if row.number <= previous:
+                    raise ValueError('Unordered diagnostic rows')
+                rows[i] = row
+                previous = row.number
+
+    def observe(self, sample, number, ms):
+        row = Row(number, ms, sample['cpu'], sample.get('intel'), sample['gpu'],
+                  sample.get('watts'), sample.get('quiet_floor'), sample.get('cpu_pct'),
+                  sample.get('gpu_pct'), sample['cpu_periods'], sample['gpu_periods'],
+                  sample.get('quiet_start'), [])
+        prev = self.recent[-1] if self.recent else None
+        if prev is None or not 0 <= ms-prev.ms <= 3000:
+            prev = None
+            self._start = [None, None]
+        for i, chip in enumerate(('CPU', 'GPU')):
+            key = chip.lower()+'_periods'
+            periods = getattr(row,key)
+            speed, status = checked(periods)
+            if status in ('disputed','replaced') or len(periods) == 3:
+                self.disagreements[i] += 1
+                row.events.append(chip+' recheck')
+            if speed is None:
+                self.missing[i] += 1
+            else:
+                self.verified_peaks[i] = max(self.verified_peaks[i] or 0,speed)
+            before = checked(getattr(prev,key))[0] if prev else None
+            if speed and before == 0:
+                self._start[i] = ms
+                if i == 0 and row.minimum == prev.minimum == 0 and not row.request:
+                    self.possible += 1
+                    row.events.append('Possible firmware start')
+                else:
+                    row.events.append(chip+' start')
+            if not speed:
+                self._start[i] = None
+            if (self._start[i] is not None and ms-self._start[i] <= 5000
+                    and fan_rpm(periods[0]) >= 4000):
+                row.events.append(chip+' high startup')
+                self._start[i] = None
+
+        # Freeze the five preceding and five following polls around an event.
+        # Overlapping windows are deduplicated by sample number on export.
+        for window, end in zip(self.windows, self._ends):
+            if number <= end:
+                window.append(row)
+        if row.events or row.request:
+            self.windows.append(self.recent[-WINDOW:]+[row])
+            self._ends.append(number + WINDOW)
+            del self._ends[:-MAX_EVENTS]
+            del self.windows[:-MAX_EVENTS]
+        self.recent.append(row)
+        del self.recent[:-RECENT]
+        return checked(row.cpu_periods)[0]
+
+    def rows(self):
+        samples = {r.number:r for w in self.windows for r in w}
+        samples.update({r.number:r for r in self.recent})
+        return [samples[n] for n in sorted(samples)]
+
+    def event_text(self):
+        lines = []
+        for row in reversed(self.rows()):
+            if not row.events and not row.request:
+                continue
+            tags = row.events + ([f'Quiet request ({row.request})'] if row.request else [])
+            lines.append(f'{row.ms/1000:.1f} s   '+', '.join(tags))
+            context = f'CPU {row.cpu} °C   ·   GPU {row.gpu} °C'
+            if row.minimum is not None:
+                context += f'   ·   Quiet minimum {row.minimum}%'
+            if row.watts is not None:
+                context += f'   ·   {row.watts:.1f} W'
+            lines.append(context)
+            for chip, periods, pct in [('CPU',row.cpu_periods,row.cpu_pct),
+                                       ('GPU',row.gpu_periods,row.gpu_pct)]:
+                if chip == 'GPU' and not any(t.startswith(chip) for t in tags):
+                    continue
+                rpm,status = checked(periods)
+                raw = ' / '.join(str(fan_rpm(t)) for t in periods)
+                ec = '—' if pct is None else f'{pct}%'
+                lines.append(f'{chip}   EC {ec}   ·   {raw} RPM   ·   {status}   ·   checked {display(rpm)} RPM')
+            lines.append('')
+        return '\n'.join(lines) or 'No starts or disagreements recorded.'
+
+    def summary(self):
+        return (f'Checked peak   CPU {display(self.verified_peaks[0])} RPM   ·   '
+                f'GPU {display(self.verified_peaks[1])} RPM\n'
+                f'Disagreements   CPU {self.disagreements[0]}   ·   GPU {self.disagreements[1]}'
+                f'     Unverified   CPU {self.missing[0]}   ·   GPU {self.missing[1]}\n'
+                f'Possible firmware starts during Quiet fan stop   {self.possible}')
+
+    def table(self):
+        lines = ['     s   CPU Intel CPU raw Checked EC% Min%      W   GPU GPU raw Checked EC%']
+        for r in reversed(self.recent):
+            values = [r.ms//1000,r.cpu,r.intel,fan_rpm(r.cpu_periods[0]),
+                      checked(r.cpu_periods)[0],r.cpu_pct,r.minimum,r.watts,r.gpu,
+                      fan_rpm(r.gpu_periods[0]),checked(r.gpu_periods)[0],r.gpu_pct]
+            lines.append(' '.join(display(v).rjust(w) for v,w in zip(
+                values,(6,5,5,7,7,3,4,6,5,7,7,3))))
+        return '\n'.join(lines)
+
+
+def csv_text(run):
+    stream = io.StringIO(newline='')
+    writer = csv.writer(stream)
+    # Profile names can be user-defined spreadsheet formulas.
+    name = run.profile
+    if name.lstrip().startswith(('=', '+', '-', '@')):
+        name = "'"+name
+    prefix = [run.started,run.kind,name]
+    columns = ['started_local','run_kind','profile']
+    if run.diagnostics:
+        columns += ['sample','elapsed_ms','ec_cpu_c','intel_c','ec_gpu_c','package_w',
+                    'quiet_min_pct','ec_cpu_pct','ec_gpu_pct','quiet_start','events']
+        for chip in ('cpu','gpu'):
+            columns += [chip+'_'+key for key in ('raw_rpm','checked_rpm','check',
+                                                 'period_1','period_2','period_3')]
+        writer.writerow(columns)
+        for row in run.diagnostics.rows():
+            writer.writerow(prefix+row.csv_fields())
+    else:
+        writer.writerow(columns+['elapsed_s','ec_cpu_c','intel_c','cpu_raw_rpm',
+                                 'ec_gpu_c','gpu_raw_rpm','quiet_min_pct'])
+        for row in run.trace:
+            writer.writerow(prefix+row)
+    return stream.getvalue()

@@ -453,14 +453,17 @@ class Hardware:
         self.fd=os.open(DEVICE,os.O_RDONLY)
         self.marker=STATE/'restore.json'
 
+    def get_once(self, addr, n=1):
+        data = os.pread(self.fd, n, addr)
+        if len(data) != n:
+            raise OSError(errno.EIO, 'Incomplete controller read.')
+        return data
+
     def get(self,addr,n=1):
         # Bound retries to reads. Never replay a command or a failed write.
         for attempt in range(3):
             try:
-                data = os.pread(self.fd, n, addr)
-                if len(data) != n:
-                    raise OSError(errno.EIO, 'Incomplete controller read.')
-                return data
+                return self.get_once(addr,n)
             except OSError as error:
                 if attempt == 2 or error.errno not in (errno.EIO, errno.EAGAIN, errno.EINTR, errno.ETIMEDOUT):
                     raise
@@ -508,8 +511,56 @@ class Hardware:
         check(PARAM.read_text().strip()=='N','Could not disable EC writes.')
         check(self.get(addr)==bytes([value]),'Controller did not confirm the change.')
 
+class PackagePower:
+    """Optional package 0 only. Expose coarse watts, never the energy counter."""
+    ZONE = Path('/sys/class/powercap/intel-rapl:0')
+
+    def __init__(self):
+        self.previous = None
+        self.retry_after = 0
+
+    def read(self, now):
+        if now < self.retry_after:
+            return None
+        # Avoid turning extra GUI requests into a high-rate power monitor.
+        if self.previous and now - self.previous[0] < 0.8:
+            return None
+        try:
+            if (self.ZONE/'name').read_text().strip() != 'package-0':
+                raise ValueError
+            limit = int((self.ZONE/'max_energy_range_uj').read_text())
+            energy = int((self.ZONE/'energy_uj').read_text())
+            if not (0 <= energy <= limit and limit > 0):
+                raise ValueError
+        except (OSError, ValueError):
+            self.previous = None
+            self.retry_after = now + 30
+            return None
+        previous = self.previous
+        self.previous = (now, energy, limit)
+        if previous is None or previous[2] != limit or now - previous[0] > 3:
+            return None
+        delta = energy - previous[1]
+        if delta < 0:
+            delta += limit
+        watts = delta / (now - previous[0]) / 1_000_000
+        return round(watts, 1) if 0 < watts <= 250 else None
+
+
+def fan_rpm(period):
+    return 478000 // period if period else 0
+
+
+def agree(first, second):
+    # Never conflate a stop with rotation, even at very low speed.
+    if first == second:
+        return True
+    return min(first, second) > 0 and abs(first-second) <= max(first, second)*0.05
+
+
 class Controller:
-    def __init__(self,io,now=clock):
+    def __init__(self,io,now=clock, power=None):
+        self.power=power
         self.io=io
         self.now=now
         self.active=None
@@ -534,12 +585,37 @@ class Controller:
     def tables(self):
         return tuple(self.io.get(0x72,7)),tuple(self.io.get(0x8a,7))
 
+    def period(self, address):
+        return int.from_bytes(self.io.get(address, 2), 'big')
+
     def readings(self):
-        def rpm(addr):
-            ticks=int.from_bytes(self.io.get(addr,2),'big')
-            return 478000//ticks if ticks else 0
-        return dict(cpu=self.val(0x68),gpu=self.val(0x80),cr=rpm(0xcc),gr=rpm(0xca),
+        cpu, gpu = self.val(0x68), self.val(0x80)
+        cp, gp = self.period(0xcc), self.period(0xca)
+        return dict(cpu=cpu, gpu=gpu, cr=fan_rpm(cp), gr=fan_rpm(gp),
+                    cpu_period=cp, gpu_period=gp,
                     mode=self.val(MODE),boost=bool(self.val(BOOST)&128))
+
+    def diagnostics(self, sample):
+        """Read-only observations. Never replace a primary control sample."""
+        read = getattr(self.io, 'get_once', self.io.get)
+        for chip, counter, percent in (('cpu', 0xcc, 0x71), ('gpu', 0xca, 0x89)):
+            periods = [sample[chip+'_period']]
+            sample[chip+'_periods'] = periods
+            first = fan_rpm(periods[0])
+            try:
+                # A second pair verifies even an in-range spike. Stop after a
+                # third pair on disagreement. No control operation is retried.
+                periods.append(int.from_bytes(read(counter, 2), 'big'))
+                if not agree(first, fan_rpm(periods[1])):
+                    periods.append(int.from_bytes(read(counter, 2), 'big'))
+            except OSError:
+                pass
+            try:
+                value = read(percent)[0]
+                if value <= 100:
+                    sample[chip+'_pct'] = value
+            except OSError:
+                pass
 
     def setbyte(self,a,v):
         if self.val(a)!=v:
@@ -787,6 +863,8 @@ class Controller:
     def tick(self):
         s=self.readings()
         action=self.active
+        if action != 'calibrate':
+            self.diagnostics(s)
         now=self.now()
         elapsed=now-self.t0 if action else 0
         duration={'quiet-stop':STOP_TRIAL,'quiet':QUIET_TRIAL}.get(getattr(self,'policy',None),30)
@@ -904,6 +982,8 @@ def serve(c,control):
                         c.restore()
                     result=c.tick()
                     result['notice']=str(err)
+                if c.power is not None:
+                    result['watts'] = c.power.read(c.now())
                 msg=json.dumps(result).encode()+b'\n'
                 check(os.write(1,msg)==len(msg),'GUI unavailable.')
     finally:
@@ -919,7 +999,7 @@ def main(arg):
             os.close(0)
     for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):
         signal.signal(sig,stop)
-    c=Controller(Hardware())
+    c=Controller(Hardware(), power=PackagePower() if arg != 'restore' else None)
     if arg=='restore':
         c.restore()
         print(c.notice)

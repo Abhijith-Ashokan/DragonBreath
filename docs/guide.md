@@ -132,10 +132,31 @@ During a trial or applied session the cards show **Run min–max** for each chip
 - **CPU fan statistics** covers the full run, even after the 180-sample history rolls over. It shows time stopped, time at 1,600–2,100 RPM, time above 2,200 RPM and other speeds. The longest stretch above 2,200 RPM and any time above that speed with a 0% or 31% minimum help identify prolonged noise. RPM is a proxy for sound. The CPU average and 95th percentile use valid EC samples.
 - Time estimates use the previous CPU RPM up to the next valid sample. Invalid RPM readings and gaps over three seconds break continuity. Observed starts count transitions from zero to a positive RPM. The hourly rate appears after one minute of observed time. Startup peaks cover the first five seconds from observed rotation, ending earlier if the fan stops, sampling breaks or the run ends.
 - Quiet start requests count verified changes from a zero minimum to a running minimum, grouped by the triggering EC reading (46–50 °C or above 50 °C) or a supervised trial. Canceled countdowns do not count as requests. The fan may already be turning. A request and an observed start can occur independently. Older runs retain their original summaries. To compare v0.4.7 and v0.4.8, use similar workloads and power settings. Check observed starts per hour alongside startup peaks and time above 2,200 RPM. A delayed request can still coincide with a faster firmware start.
-- Expand **Sensor history** for a time-aligned view of the last 180 samples of each new run, newest first. The first column is elapsed seconds. **EC** shows the CPU temperature used by DragonBreath. **Intel** is the CPU package temperature from the Linux [coretemp](https://docs.kernel.org/hwmon/coretemp.html) driver, if available. The **Min %** column shows DragonBreath’s CPU minimum for Quiet. The other columns show actual CPU RPM, GPU temperature and GPU RPM.
+- Expand **Sensor history** for a time-aligned view of the last 180 samples of each new run, newest first. The first column is elapsed seconds. The CPU temperature comes from the embedded controller (EC) and drives Quiet timing. **Intel** is the CPU package temperature from the Linux [coretemp](https://docs.kernel.org/hwmon/coretemp.html) driver, if available. The **Min %** column shows DragonBreath’s CPU minimum for Quiet. The other columns show reported fan speeds and GPU temperature, with additional checks in v0.4.10.
 - The CPU card also shows the Intel package temperature during live monitoring. The package and EC sensors can update at different times. A single disagreement does not establish a sensor fault. Compare several peaks and nearby samples. The Intel reading never changes a fan request. It is absent in demo mode.
 - The last 50 summaries and their sample histories are saved locally when runs end, under `$XDG_STATE_HOME/dragonbreath/runs.json` (normally `~/.local/state/dragonbreath/runs.json`). Demo results are temporary. To clear history, quit and remove that file. Older summaries remain readable without sample history.
 - The label **Trial** records a measurement session, including early cancellation. Only the helper can approve a trial. A disconnected run is marked interrupted. An abrupt app crash can lose the current record. History never authorizes or reapplies a profile.
+
+### Reading a fan event
+
+1. Open **Run history → Fan events** after a spin-up. A Quiet request records a change in the minimum. A start means checked RPM moved from zero to a positive value within three seconds. **Possible firmware start** marks a CPU start with the Quiet minimum at zero on both polls and no new request. An intervening temperature spike, sensor lag or inconsistent telemetry can produce the same pattern.
+2. Open **CPU fan statistics** to compare raw and checked totals. The dashboard, graphs, run ranges and safety checks keep using the first reading. A live asterisk means it lacked confirmation. The checked series omits unconfirmed readings and breaks continuity across them. Compare covered time before comparing percentages.
+3. Choose **Export CSV** for a local snapshot. Wait five more polls after the event to include the following samples. The file contains the latest 180 polls plus up to five preceding and five following polls for each of the last 12 events or requests. Overlaps appear once. Gaps in sample numbers indicate omitted history. Earlier versions export only the saved trace. The file includes the local start time and profile name. Review it before sharing.
+
+Each tachometer period is a two-byte sample. RPM uses integer division of 478,000 by the period, with zero treated as stopped. The helper takes one extra reading per fan and a third on disagreement. Two plausible readings within 5% of the larger value agree. Stops agree only with stops. If an extra read fails, control still uses the first sample. Calibration uses its existing sampling path.
+
+| CSV check | How to read it |
+| --- | --- |
+| matched | Another reading supports the first value. |
+| replaced | Only the two later readings agree. The checked column uses the second reading and the raw column keeps the first. |
+| disputed | No plausible pair agrees. The checked value is blank. |
+| unavailable | Only the original reading was available. |
+
+For example, periods of 78, 257 and 257 give a raw 6,128 RPM and a checked 1,859 RPM. Agreement can still reflect a stale EC register. It cannot independently verify shaft speed or establish that Cooler Boost ran. A high-startup tag flags a raw reading of at least 4,000 RPM in the first five seconds of a checked start for inspection.
+
+**EC%** is an experimental reading of CPU register `0x71` or GPU register `0x89` before the current poll's Quiet adjustment. Both addresses are read-only in DragonBreath. Values above 100 are omitted. **Min%** is the Quiet minimum after that adjustment. A difference on the same row can reflect sample order. Compare adjacent rows. Verify how EC% tracks the curve and measured RPM on this firmware before drawing conclusions.
+
+**W** is optional average CPU package power over the preceding 0.8–3 seconds, rounded to 0.1 W. The helper reads Linux Intel RAPL package 0 if available. Missing or invalid counters, the first reading and long gaps leave it blank. DragonBreath never writes power settings. Neither these diagnostics nor Intel temperature changes the fan policy.
 
 ## Recovery
 

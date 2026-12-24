@@ -7,6 +7,9 @@ from pathlib import Path
 import time
 
 from preferences import atomic_text
+from diagnostics import Diagnostics
+
+MAX_HISTORY_BYTES = 8 * 1024 * 1024
 
 LIMIT = 50
 TRACE_LIMIT = 180
@@ -209,6 +212,8 @@ class Run:
     interrupted: bool = False
     trace: list = field(default_factory=list)
     fan: FanStats | None = None
+    diagnostics: Diagnostics | None = None
+    checked_fan: FanStats | None = None
 
     def observe(self, sample):
         self.samples += 1
@@ -222,6 +227,8 @@ class Run:
                 self.ranges[key] = [min(low, value), max(high, value)]
 
     def trace_text(self):
+        if self.diagnostics:
+            return self.diagnostics.table()
         lines = []
         for elapsed, *values in reversed(self.trace):
             cells = ['—' if v is None else str(v) for v in values]
@@ -259,6 +266,16 @@ class Run:
             if not isinstance(self.fan, FanStats):
                 raise ValueError('Invalid fan statistics')
             self.fan.validate(self.samples, self.seconds)
+        if self.diagnostics is not None or self.checked_fan is not None:
+            if isinstance(self.diagnostics, dict):
+                self.diagnostics = Diagnostics(**self.diagnostics)
+            if isinstance(self.checked_fan, dict):
+                self.checked_fan = FanStats(**self.checked_fan)
+            if (not isinstance(self.diagnostics, Diagnostics)
+                    or not isinstance(self.checked_fan, FanStats) or self.fan is None):
+                raise ValueError('Incomplete diagnostic history')
+            self.diagnostics.validate(self.samples, self.seconds)
+            self.checked_fan.validate(self.samples, self.seconds)
         if not isinstance(self.trace, list) or len(self.trace) > TRACE_LIMIT:
             raise ValueError('Invalid history length')
         for row in self.trace:
@@ -282,7 +299,7 @@ class RunHistory:
         self.writable = True
         try:
             if self.path.exists():
-                if self.path.stat().st_size > 2097152:
+                if self.path.stat().st_size > MAX_HISTORY_BYTES:
                     raise ValueError('Oversized history')
                 rows = json.loads(self.path.read_text(encoding='utf-8'))
                 if not isinstance(rows, list) or len(rows) > LIMIT:
@@ -311,6 +328,13 @@ class RunHistory:
             self.current.fan = FanStats()
         self.current.fan.observe(sample, int(elapsed * 1000))
         self.current.observe(sample)
+        if sample.get('cpu_periods') and sample.get('gpu_periods'):
+            if self.current.diagnostics is None:
+                self.current.diagnostics = Diagnostics()
+                self.current.checked_fan = FanStats()
+            ms = int(elapsed * 1000)
+            speed = self.current.diagnostics.observe(sample, self.current.samples, ms)
+            self.current.checked_fan.observe(dict(sample, cr=speed), ms)
 
     def finish(self, interrupted=False):
         if not self.current:
@@ -324,7 +348,10 @@ class RunHistory:
         # Commit only after the run, never on the one-second polling path.
         if self.writable:
             try:
-                atomic_text(self.path, json.dumps([asdict(r) for r in self.completed])+'\n')
+                data = json.dumps([asdict(r) for r in self.completed], separators=(',', ':'))+'\n'
+                if len(data) > MAX_HISTORY_BYTES:
+                    raise ValueError('Oversized history')
+                atomic_text(self.path, data)
                 self.error = ''
             except (OSError, ValueError):
                 self.error = 'Could not save run history. New results remain in memory.'

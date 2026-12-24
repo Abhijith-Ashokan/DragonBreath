@@ -57,6 +57,8 @@ class Sim(Dummy):
         speed=self.mem[0x72+sum(self.mem[0x68]>b for b in core.CPU_T)]
         if auto:
             speed=40 if self.mem[0x68]>41 else 0
+        self.mem[0x71] = speed
+        self.mem[0x89] = self.mem[0x8a]
         self.rpm(0xcc,5850 if boost else speed*57)
         self.rpm(0xca,5680 if boost else self.mem[0x8a]*55)
         return super().get(a,n)

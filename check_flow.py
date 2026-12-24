@@ -48,7 +48,12 @@ if '--spike' in sys.argv:
     assert any(row[1]==52 and row[3]>2200 and row[6]==31 for row in a.runs.completed[0].trace)
     assert all(row[2] is None for row in a.runs.completed[0].trace)
     a.close_window()
-    stats = a.runs.completed[0].fan
+    run = a.runs.completed[0]
+    assert run.checked_fan.starts == 2 and run.diagnostics.possible == 0
+    assert any(row.cpu==52 and row.cpu_pct==40 and row.minimum==31 for row in run.diagnostics.rows())
+    assert 'Quiet request (hot)' in run.diagnostics.event_text()
+    assert 'cpu_checked_rpm' in g.csv_text(run)
+    stats = run.fan
     assert stats.starts == stats.hot == 2 and stats.early == 0, stats
     assert stats.high_ms > stats.above_low_ms > 0 and stats.low_ms > 0
     assert stats.peak > 2200 and stats.stopped_ms > 0

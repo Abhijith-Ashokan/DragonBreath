@@ -19,7 +19,8 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import controller as core
 from plots import adjust, drag_values, draw_curve, draw_history, hit_test
-from preferences import Preferences
+from preferences import Preferences, atomic_text
+from diagnostics import csv_text, checked, display
 from tray import Tray
 from run_stats import IntelPackage, RunHistory
 from sleep_guard import SleepGuard
@@ -75,6 +76,7 @@ class DragonBreath(Adw.Application):
         self.requests=collections.deque()
         self.saved_profile=None
         self.run_window=None
+        self.export_dialog=None
         self.tray=None
         self.tray_ready=False
         self.leaving=None
@@ -141,6 +143,7 @@ class DragonBreath(Adw.Application):
         self.cards=box(False,10)
         self.cards.set_homogeneous(True)
         self.metrics=[]
+        self.ec_labels=[]
         self.axes=[]
         self.run_labels=[]
         self.run_button=button('Run history',self.show_runs,'gl-tab')
@@ -161,6 +164,10 @@ class DragonBreath(Adw.Application):
                 self.intel_label=label('','dim-label gl-note')
                 self.intel_label.set_tooltip_text('Intel package temperature from Linux coretemp. The main CPU reading comes from the embedded controller.')
                 heading.append(self.intel_label)
+            ec=label('','dim-label gl-note')
+            ec.set_tooltip_text('Reported EC percentage, sampled before any change in the Quiet minimum. Experimental.')
+            heading.append(ec)
+            self.ec_labels.append(ec)
             add(card,heading,add(box(),t,r),plot,
                 self.axes[i],summary)
             self.cards.append(card)
@@ -298,10 +305,44 @@ class DragonBreath(Adw.Application):
             return 'Stored'
         return next((k for k,v in PROFILES.items() if v==self.values),'Custom')
 
+    def export_run(self,run):
+        if self.export_dialog is not None:
+            return
+        dialog=Gtk.FileChooserNative.new('Export run history', self.run_window,
+                                          Gtk.FileChooserAction.SAVE, 'Save', 'Cancel')
+        self.export_dialog=dialog
+        stamp=run.started[:19].replace(':','-')
+        dialog.set_current_name(f'DragonBreath-{stamp}.csv')
+        dialog.connect('response',self.export_response,run)
+        dialog.show()
+
+    def export_response(self,dialog,response,run):
+        try:
+            if response!=Gtk.ResponseType.ACCEPT:
+                return
+            target=dialog.get_file()
+            path=target.get_path() if target else None
+            if not path or Path(path).suffix.lower()!='.csv':
+                self.run_note.set_text('Choose a local file ending in .csv.')
+                return
+            # Snapshot on the UI thread, keep disk I/O off the polling path.
+            data=csv_text(run)
+            def save():
+                try:
+                    atomic_text(Path(path),data)
+                    message='Saved '+Path(path).name
+                except (OSError,ValueError):
+                    message='Could not save CSV. Choose a writable local folder.'
+                GLib.idle_add(self.run_note.set_text,message)
+            threading.Thread(target=save,daemon=True).start()
+        finally:
+            dialog.destroy()
+            self.export_dialog=None
+
     def show_runs(self):
         if self.run_window is None:
             self.run_window=Gtk.Window(title='Run history',transient_for=self.win,
-                destroy_with_parent=True,hide_on_close=True,default_width=550,default_height=550)
+                destroy_with_parent=True,hide_on_close=True,default_width=720,default_height=610)
             frame=box(True,10,('gl-body',))
             self.run_note=label('','dim-label gl-note')
             self.run_note.set_wrap(True)
@@ -316,7 +357,10 @@ class DragonBreath(Adw.Application):
         listing=box(True,8)
         self.live_log=None
         for run in ([self.runs.current] if self.runs.current else [])+self.runs.completed:
-            title=label('','gl-pct')
+            title=label('','gl-pct',True)
+            export=button('Export CSV',lambda r=run:self.export_run(r),'gl-tab')
+            export.set_sensitive(bool(run.trace))
+            export.set_tooltip_text('Save the latest samples and retained events from this run')
             title.set_wrap(True)
             date=label('','dim-label gl-note')
             cpu,gpu=label(),label()
@@ -329,6 +373,15 @@ class DragonBreath(Adw.Application):
             details.set_child(stats)
             overview.set_visible(run.fan is not None)
             details.set_visible(run.fan is not None)
+            events=Gtk.Expander(label='Fan events')
+            event_text=label('','gl-note')
+            event_text.set_selectable(True)
+            event_scroll=Gtk.ScrolledWindow(min_content_height=180)
+            event_scroll.set_child(event_text)
+            events.set_child(event_scroll)
+            events.set_visible(run.diagnostics is not None)
+            events.connect('notify::expanded',lambda exp,_,r=run,out=event_text:
+                           out.set_text(r.diagnostics.event_text()) if exp.get_expanded() and r.diagnostics else None)
             trace=Gtk.Expander(label='Sensor history')
             trace.set_visible(bool(run.trace))
             text=label('','monospace gl-note')
@@ -338,23 +391,34 @@ class DragonBreath(Adw.Application):
             scroll=Gtk.ScrolledWindow(min_content_height=170,hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
             scroll.set_child(text)
             header=label('     s    EC  Intel CPU RPM    GPU GPU RPM  Min %','monospace gl-note')
+            if run.diagnostics:
+                header.set_visible(False)
+                note.set_text('Newest first · Temperatures in °C · Raw and checked RPM · EC% is reported before the update · Min% is the new Quiet minimum · W is CPU package power')
             trace.set_child(add(box(True,4),note,header,scroll))
             trace.connect('notify::expanded',lambda exp,_,r=run,out=text:
                           out.set_text(r.trace_text()) if exp.get_expanded() else None)
-            fields=(title,date,cpu,gpu,trace,text,overview,stats)
+            fields=(title,date,cpu,gpu,trace,text,overview,stats,events,event_text)
             if run is self.runs.current:
                 self.live_log=fields
             self.fill_run(run,fields)
-            listing.append(add(box(True,4,('card','gl-card')), title,date,cpu,gpu,overview,details,trace))
+            listing.append(add(box(True,4,('card','gl-card')), add(box(),title,export),date,cpu,gpu,overview,details,events,trace))
         if not self.runs.current and not self.runs.completed:
             listing.append(label('Your first trial or applied profile will appear here.'))
         self.log_list.set_child(listing)
 
     def fill_run(self,run,fields):
-        title,date,cpu,gpu,trace,text,overview,stats=fields
+        title,date,cpu,gpu,trace,text,overview,stats,events,event_text=fields
         if run.fan is not None:
-            overview.set_text(run.fan.summary())
-            stats.set_text(run.fan.details())
+            info=run.fan.details()
+            if run.diagnostics:
+                overview.set_text('Raw · '+run.fan.summary()+'\nChecked · '+run.checked_fan.summary())
+                info=(run.diagnostics.summary()+'\n\nChecked CPU readings\n'+run.checked_fan.details()
+                      +'\n\nRaw CPU readings\n'+info)
+                if events.get_expanded():
+                    event_text.set_text(run.diagnostics.event_text())
+            else:
+                overview.set_text(run.fan.summary())
+            stats.set_text(info)
         if trace.get_expanded():
             text.set_text(run.trace_text())
         title.set_text(('Live · ' if run is self.runs.current else '')+run.heading())
@@ -917,6 +981,8 @@ class DragonBreath(Adw.Application):
             self.tray.update()
         self.state.set_text('Offline')
         self.intel_label.set_text('')
+        for ec in self.ec_labels:
+            ec.set_text('')
         self.update_calibration({})
         if not self.closing and not self.win.get_visible():
             self.win.present()
@@ -968,14 +1034,29 @@ class DragonBreath(Adw.Application):
         if not s['active'] and not self.waiting:
             self.guard.release()
         package=self.intel.read() if self.intel else None
-        self.intel_label.set_text(f'Package {package} °C' if package is not None else '')
+        intel = [] if package is None else [f'Package {package} °C']
+        if s.get('watts') is not None:
+            intel.append(f"{s['watts']:.1f} W")
+        self.intel_label.set_text(' · '.join(intel))
         self.update_runs(dict(s,intel=package))
         if old_floor!=s.get('quiet_floor'):
             self.sync()
         for i,(t,r,plot) in enumerate(self.metrics):
             t.set_text(str(s[('cpu','gpu')[i]])+' °C')
             rpm=s[('cr','gr')[i]]
-            r.set_text(f'{rpm:,} RPM')
+            chip=('cpu','gpu')[i]
+            pct=s.get(chip+'_pct')
+            self.ec_labels[i].set_text('' if pct is None else f'EC {pct}%')
+            periods=s.get(chip+'_periods')
+            tip='First RPM reading'
+            mark=''
+            if periods:
+                verified,status=checked(periods)
+                if status!='matched':
+                    mark=' *'
+                tip+=f' · Checked {display(verified)} RPM · {status}'
+            r.set_text(f'{rpm:,} RPM{mark}')
+            r.set_tooltip_text(tip)
             self.hist[i].append(rpm)
             self.temps[i].append(s[('cpu','gpu')[i]])
             plot.queue_draw()

@@ -2,14 +2,22 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.9 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.10 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.9
+## New in v0.4.10
+
+Investigate a noisy start from **Run history**. **Fan events** lists start requests, observed starts and conflicting RPM readings. **CPU fan statistics** compares the first reading with a second or third reading from the same controller. An asterisk beside live RPM indicates that the first value lacks confirmation.
+
+**Export CSV** saves the latest 180 samples plus the retained windows around up to 12 events. Compare the experimental EC percentages, Quiet minimum, raw and checked RPM, and optional CPU package watts. Older runs can export their original samples. See [Reading a fan event](docs/guide.md#reading-a-fan-event) for the limits of these measurements.
+
+This update keeps the v0.4.9 curves, startup timing, cooldown rules and safety checks. The extra readings are diagnostic only. They still need verification on the GL63 8RC.
+
+## Quiet timing
 
 Both Quiet modes still request **47% immediately at 58–64 °C**. If the CPU then stays at or below **46 °C for five continuous seconds** and the fan is spinning reliably, Quiet can return directly to **31%**. This shortens the louder part of a brief spike. The normal 30-second fallback is still available, and cooling steps from 65 °C upward keep their existing timing.
 
@@ -95,7 +103,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.9_all.deb
+sudo apt install ./gl63-fans_0.4.10_all.deb
 dragonbreath --demo
 ```
 
