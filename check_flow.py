@@ -97,7 +97,9 @@ if '--quiet' in sys.argv:
     wait(lambda:a.sample.get('quiet_floor')==40)
     wait(lambda:a.sample.get('quiet_floor')==47,20)
     assert a.display_row(0)[:3]==(47,47,47)
-    wait(lambda:a.sample.get('quiet_floor')==31,50)
+    wait(lambda:a.sample['cpu']<=46,16)
+    assert a.sample['quiet_floor']==47 and '≤46' in a.sample['quiet_reason']
+    wait(lambda:a.sample.get('quiet_floor')==31,9)
     assert a.display_row(0)[0]==31
     wait(lambda:a.sample['approved'],70)
     assert a.sample['approved_policy']=='quiet' and a.sample['original']

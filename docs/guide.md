@@ -40,9 +40,13 @@ Both Quiet variants keep the original temperature breakpoints and GPU curve. The
 | EC CPU reading | How Quiet responds |
 |---|---|
 | 51–57 °C | Start a timer at zero on the first reading, including a reading that wakes the fan. Five uninterrupted seconds in this band add a 40% minimum. A reading at 50 °C or lower breaks the sequence. |
-| 58 °C or higher | Request the higher step immediately. Each higher step retains its own 30-second delay after cooling to its breakpoint or lower. |
+| 58–64 °C | Request at least 47% immediately. After five continuous seconds at or below 46 °C with startup confirmed, release the 47% hold and its underlying 40% hold together. This allows a direct return to 31%. |
+| Cooling from 47% | If the fast release does not qualify, release the 47% hold after 30 continuous seconds at or below 57 °C. Any remaining 40% hold still applies. |
+| 65 °C or higher | Request higher cooling immediately. Steps from 54% upward keep their own 30-second delay after cooling to the corresponding breakpoint or lower. |
 | Cooling after a 40% hold | Release after 10 consecutive seconds at or below 46 °C or 30 consecutive seconds at or below 50 °C, whichever comes first. Higher holds still take priority. |
-| Warming again while held | At 47–50 °C only the fast timer resets. Above 50 °C both cooldown timers reset. |
+| Warming again while held | A reading above 46 °C resets the fast timers. The 30-second timers reset independently above 50 °C for the 40% hold and above 57 °C for the 47% hold. |
+
+The first qualifying reading starts each timer at zero. For example, after a 58 °C spike, six readings of 46, 42, 40, 42, 40 and 40 °C one second apart meet the five-second requirement on the sixth reading. The helper rechecks temperature and rotation before writing the 31% request. Actual RPM can take longer to settle.
 
 The helper uses elapsed time between EC samples. The Intel sensor is for comparison only. The status line shows the active timer. A higher cooling request always takes priority over a timer.
 
@@ -59,7 +63,7 @@ For example, after a short rise from 36 °C to 52 °C and back, the fan can brie
 | Starting a test or applied session | At least 40% until rotation is confirmed for three seconds |
 | CPU at or below 50 °C after startup and any holds | 31% continuously |
 | CPU rises above 50 °C | Firmware can use 40% immediately. Quiet adds its own minimum as described above |
-| CPU returns to or below a breakpoint | The 40% hold has two cooldown timers. Higher steps keep the 30-second delay |
+| CPU returns to or below a breakpoint | Both 40% and 47% allow faster cooldown as described above. Higher steps keep the 30-second delay |
 
 The 31% setting is a request. The helper confirms 1,600–6,500 RPM for three seconds during startup and gives up if rotation remains unconfirmed at eight seconds. After startup, RPM outside 1,400–6,500 or a polling gap over three seconds triggers a restoration attempt. The app does not repeatedly restart a stalling fan.
 

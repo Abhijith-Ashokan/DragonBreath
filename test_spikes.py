@@ -188,15 +188,113 @@ class SpikeTests(unittest.TestCase):
         self.assertIn('7 s left',self.poll(48)['quiet_reason'])
         self.assertEqual(self.hold(48,7)['quiet_floor'],31)
 
+    def test_browsing_spike_returns_directly_to_low(self):
+        # Observed EC samples through second 67, then one more cool reading.
+        trace = [(40,0,0), (53,0,31), (57,0,31), (58,2008,47),
+                 (46,2153,47), (42,2212,47), (40,2265,47),
+                 (42,2343,47), (40,2390,47), (40,2400,31)]
+        for second,(temp,rpm,expected) in enumerate(trace,59):
+            state = self.poll(temp, rpm=rpm)
+            self.assertEqual(state['quiet_floor'],expected,second)
+            if 63 <= second <= 67:
+                self.assertIn(f'≤46 °C for {68-second} s',state['quiet_reason'])
+        self.assertEqual(self.ctrl.tables(),(core.QUIET_CPU,core.GPU))
+        self.assertEqual([v for a,v in self.io.log if a==0x72],[31,47,31])
+        self.assertEqual(self.hold(40,5)['quiet_floor'],31)
+        self.moderate()
+
+    def test_hot_cooldown_needs_five_elapsed_seconds(self):
+        self.assertEqual(self.poll(64)['quiet_floor'],47)
+        self.hold(46,5)
+        self.assertEqual(self.poll(46,.99)['quiet_floor'],47)
+        self.assertEqual(self.poll(46,.01)['quiet_floor'],31)
+
+    def test_hot_cooldown_resets_on_rebound_without_losing_normal_deadline(self):
+        self.poll(58)
+        for temp in ([46]*5+[47])*5:
+            self.assertEqual(self.poll(temp)['quiet_floor'],47)
+        self.assertEqual(self.poll(47)['quiet_floor'],31)
+
+    def test_hot_reentry_resets_both_deadlines(self):
+        self.poll(58)
+        self.hold(48,24)
+        self.hold(46,5)
+        self.assertEqual(self.poll(58)['quiet_floor'],47)
+        self.assertEqual(self.hold(46,5)['quiet_floor'],47)
+        self.assertEqual(self.poll(46)['quiet_floor'],31)
+
+    def test_hot_fallback_and_fast_deadline_can_coincide(self):
+        self.poll(58)
+        self.hold(52,25)
+        self.assertEqual(self.hold(46,5)['quiet_floor'],47)
+        self.assertEqual(self.poll(46)['quiet_floor'],31)
+
+    def test_fast_hot_release_waits_for_confirmed_rotation(self):
+        self.poll(58,rpm=0)
+        for t in range(1,7):
+            state = self.poll(39,rpm=0 if t < 4 else 2000)
+            self.assertEqual(state['quiet_floor'],47)
+        self.assertEqual(self.poll(39,rpm=2000)['quiet_floor'],31)
+
+    def test_hot_rebound_during_save_keeps_remaining_normal_cooldown(self):
+        from unittest.mock import patch
+        self.poll(58)
+        self.hold(48,20)
+        self.hold(46,5)
+        before = list(self.io.log)
+        save = self.io.save
+        def reheat(record):
+            save(record)
+            self.io.mem[0x68] = 48
+        with patch.object(self.io,'save',reheat):
+            self.assertEqual(self.poll(46)['quiet_floor'],47)
+        self.assertEqual(before,self.io.log)
+        self.assertIn('4 s left',self.poll(48)['quiet_reason'])
+        self.assertEqual(self.hold(48,4)['quiet_floor'],31)
+
+    def test_hot_release_preflight_fault_restores(self):
+        from unittest.mock import patch
+        self.poll(58)
+        self.hold(46,5)
+        save = self.io.save
+        def fault(record):
+            save(record)
+            self.io.mem[0x68] = 255
+        with patch.object(self.io,'save',fault):
+            with self.assertRaisesRegex(ValueError,'telemetry changed'):
+                self.poll(46)
+        self.assertEqual(self.ctrl.tables(),(core.CPU,core.GPU))
+        self.assertEqual(self.io.mem[core.MODE],core.AUTO)
+        self.assertFalse(self.ctrl.active)
+
+    def test_higher_temperatures_keep_full_hold(self):
+        for temp,floor in ((65,54),(72,61),(79,68),(86,75)):
+            with self.subTest(temp=temp):
+                self.setUp()
+                self.poll(58)
+                self.hold(46,5)
+                self.assertEqual(self.poll(temp)['quiet_floor'],floor)
+                for _ in range(30):
+                    self.assertEqual(self.poll(38)['quiet_floor'],floor)
+                self.assertEqual(self.poll(38)['quiet_floor'],31)
+
     def test_hot_exit_forces_full_low_dwell_even_when_stop_eligible(self):
         self.assertEqual(self.hold(46,4)['quiet_start'],'early')
         self.hold(43,65)
-        self.assertEqual(self.poll(58)['quiet_floor'],47)
-        self.assertEqual(self.hold(38,30)['quiet_floor'],47)
+        self.assertEqual(self.poll(65)['quiet_floor'],54)
+        self.assertEqual(self.hold(38,30)['quiet_floor'],54)
         self.assertEqual(self.poll(38)['quiet_floor'],31)
         self.assertEqual(self.hold(38,9)['quiet_floor'],31)
         self.assertEqual(self.poll(38)['quiet_floor'],0)
-        self.assertEqual([v for a,v in self.io.log if a==0x72],[31,47,31,0])
+        self.assertEqual([v for a,v in self.io.log if a==0x72],[31,54,31,0])
+
+    def test_fast_hot_exit_does_not_skip_cooling_or_block_reheating(self):
+        self.hold(46,65)
+        self.poll(58)
+        self.assertEqual(self.hold(38,6)['quiet_floor'],31)
+        self.assertEqual(self.poll(65)['quiet_floor'],54)
+        self.assertEqual(self.hold(38,31)['quiet_floor'],31)
+        self.assertEqual(self.hold(38,10)['quiet_floor'],0)
 
     def test_hot_exit_to_moderate_and_never_delay_heat_during_dwell(self):
         self.hold(46,65)

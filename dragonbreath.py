@@ -849,6 +849,8 @@ class DragonBreath(Adw.Application):
                     'The GPU curve stays unchanged. Stop if the fan stalls or pulses.'
             if op=='test':
                 detail+=' Stay at idle for 90 seconds. The trial checks sustained rotation and restores Automatic.'
+        if op!='boost' and self.policy() in ('quiet','quiet-stop'):
+            detail+=' The 47% hold can end after 5 seconds at or below 46 °C.'
         if op!='boost':
             detail+='\n\nCPU %   '+'  '.join(map(str,self.values[0]))+'\nGPU %   '+'  '.join(map(str,self.values[1]))
         if op=='apply' and not self.demo:

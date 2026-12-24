@@ -70,6 +70,7 @@ QUIET_CPU = (QUIET_IDLE,) + CPU[1:]
 DOWN_DELAY = 30
 WARM_SECONDS = 5
 FAST_TEMP, FAST_DELAY = 46, 10
+FAST_47_DELAY = 5
 LOW_DWELL = 10
 
 
@@ -98,6 +99,7 @@ class QuietPolicy:
         self.deadlines = {}
         self.warm_since = None
         self.fast_until = None
+        self.fast_47_until = None
         self.fast_release = False
         self.idle_since = None
         self.window = []
@@ -169,7 +171,20 @@ class QuietPolicy:
                 del self.deadlines[moderate]
                 self.fast_until = None
 
-        # Each hotter step has its own unfiltered entry and 30 s cooldown.
+        if temp > FAST_TEMP or self.floor != CPU[2] or CPU[2] not in self.deadlines:
+            self.fast_47_until = None
+        elif self.fast_47_until is None:
+            self.fast_47_until = now + FAST_47_DELAY
+        elif now >= self.fast_47_until and self.confirmed:
+            # A hot step installs a shadow 40% hold too. Release both after
+            # verified cooling so a short spike can return directly to 31%.
+            del self.deadlines[CPU[2]]
+            self.deadlines.pop(moderate, None)
+            self.fast_until = self.fast_47_until = None
+            self.fast_release = True
+
+        # Keep the independent 30 s deadlines even during a fast cooldown.
+        # Higher steps (65 °C and up) never use the 47% shortcut.
         for threshold, speed in zip(CPU_T[1:], CPU[2:]):
             if temp > threshold:
                 self.deadlines[speed] = None
@@ -194,8 +209,11 @@ class QuietPolicy:
         end = self.deadlines.get(self.floor)
         if end is None:
             return f'Cooling above {threshold} °C'
-        if self.floor == CPU[1] and self.fast_until is not None and self.fast_until < end:
-            return f'Hold · ≤{FAST_TEMP} °C for {math.ceil(self.fast_until-now)} s more'
+        fast_end = {CPU[1]: self.fast_until, CPU[2]: self.fast_47_until}.get(self.floor)
+        if fast_end is not None and fast_end < end:
+            if now >= fast_end:
+                return 'Confirming rotation before cooldown'
+            return f'Hold · ≤{FAST_TEMP} °C for {math.ceil(fast_end-now)} s more'
         return f'Hold after exceeding {threshold} °C · {math.ceil(end-now)} s left'
 
     def trial_error(self, now):
@@ -653,7 +671,7 @@ class Controller:
     def adjust_quiet(self,s,now):
         # Keep the original fallback deadline if a fast release loses
         # eligibility between sampling and committing the new table.
-        fallback = self.quiet.deadlines.get(CPU[1])
+        fallback = self.quiet.deadlines.copy()
         target=quiet_curve(self.quiet.update(s['cpu'],now))
         old=self.effective[0]
         if target==old:
@@ -700,9 +718,10 @@ class Controller:
                 # The EC warmed while the recovery record was being saved.
                 # Preserve a still-valid normal cooldown, or restart an active
                 # thermal hold if the new reading exceeds 50 °C.
-                if self.quiet.fast_release or fallback is not None:
-                    self.quiet.deadlines[CPU[1]] = fallback
+                if self.quiet.fast_release or fallback:
+                    self.quiet.deadlines = fallback
                     self.quiet.fast_until = None
+                    self.quiet.fast_47_until = None
                 self.quiet.floor=old[0]
                 self.quiet.thermal_floor(readings['cpu'], self.now(), QUIET_IDLE)
                 self.quiet.reason='Temperature rose during cooldown'

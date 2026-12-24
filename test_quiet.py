@@ -11,7 +11,7 @@ def quiet(op='test'):
 
 
 class Timing(unittest.TestCase):
-    def test_each_step_falls_only_after_30_seconds(self):
+    def test_warm_steps_still_fall_after_30_seconds(self):
         q=c.QuietPolicy()
         q.confirmed=True
         for t,temp,floor in [(0,58,47),(1,65,54),(2,60,54),(15,65,54),
@@ -75,9 +75,9 @@ class QuietController(unittest.TestCase):
         self.assertEqual(self.sample(3700,51)['quiet_floor'],31)
         self.assertEqual(self.io.mem[0x73],40)
         self.assertEqual(self.sample(3701,61)['quiet_floor'],47)
-        for t in range(3702,3732):
+        for t in range(3702,3707):
             self.assertEqual(self.sample(t)['quiet_floor'],47)
-        self.assertEqual(self.sample(3732)['quiet_floor'],31)
+        self.assertEqual(self.sample(3707)['quiet_floor'],31)
         self.x.restore()
         self.original()
 
