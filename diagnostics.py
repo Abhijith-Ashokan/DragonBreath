@@ -1,7 +1,10 @@
 """Diagnostic-only analysis and export. No hardware access or control decisions."""
 import csv
 from dataclasses import dataclass, field
+import gzip
 import io
+import json
+import zlib
 from typing import NamedTuple
 
 from controller import agree, fan_rpm
@@ -206,8 +209,74 @@ class Diagnostics:
         return '\n'.join(lines)
 
 
-def csv_text(run):
-    stream = io.StringIO(newline='')
+class Recording:
+    """Compress whole blocks in RAM. The UI keeps only its short rolling trace."""
+    def __init__(self):
+        self.blocks = []
+        self.pending = []
+
+    def append(self, row):
+        self.pending.append(row)
+        if len(self.pending) == 256:
+            self.blocks.append(self.encode())
+            self.pending.clear()
+
+    def encode(self):
+        data = ''.join(json.dumps(row, separators=(',', ':'))+'\n' for row in self.pending)
+        return gzip.compress(data.encode('ascii'), compresslevel=1, mtime=0)
+
+    def snapshot(self):
+        # Older blocks are immutable. Copy at most 255 recent rows at export.
+        return tuple(self.blocks) + ((self.encode(),) if self.pending else ())
+
+
+def archived_rows(source, samples, seconds):
+    def lines():
+        if isinstance(source, tuple):
+            for block in source:
+                yield from gzip.decompress(block).splitlines()
+        else:
+            with gzip.open(source, 'rb') as log:
+                while line := log.readline(2048):
+                    if not line.endswith(b'\n'):
+                        raise ValueError('Bad archive line')
+                    yield line
+
+    previous = -1
+    count = 0
+    try:
+        for count, line in enumerate(lines(), 1):
+            values = json.loads(line)
+            if not isinstance(values, list):
+                raise ValueError('Bad archive row')
+            row = Row(*values)
+            row.validate(samples, seconds)
+            if row.number != count or row.ms < previous:
+                raise ValueError('Incomplete recording')
+            previous = row.ms
+            yield row
+        if count != samples:
+            raise ValueError('Recording ended early')
+    except (EOFError, zlib.error, RecursionError, TypeError) as error:
+        raise ValueError('Damaged recording') from error
+
+
+def csv_snapshot(run):
+    """Freeze the range before a worker begins reading or exporting the run."""
+    if run.diagnostics:
+        if run._recording is not None:
+            rows = archived_rows(run._recording.snapshot(), run.samples, run.seconds)
+        elif run.archive:
+            rows = archived_rows(run._archive_path, run.samples, run.seconds)
+        else:
+            rows = run.diagnostics.rows()
+    else:
+        rows = list(run.trace)
+    return run, rows
+
+
+def write_csv(stream, snapshot):
+    run, rows = snapshot
     writer = csv.writer(stream)
     # Profile names can be user-defined spreadsheet formulas.
     name = run.profile
@@ -222,11 +291,16 @@ def csv_text(run):
             columns += [chip+'_'+key for key in ('raw_rpm','checked_rpm','check',
                                                  'period_1','period_2','period_3')]
         writer.writerow(columns)
-        for row in run.diagnostics.rows():
+        for row in rows:
             writer.writerow(prefix+row.csv_fields())
     else:
         writer.writerow(columns+['elapsed_s','ec_cpu_c','intel_c','cpu_raw_rpm',
                                  'ec_gpu_c','gpu_raw_rpm','quiet_min_pct'])
-        for row in run.trace:
+        for row in rows:
             writer.writerow(prefix+row)
+
+
+def csv_text(run):
+    stream = io.StringIO(newline='')
+    write_csv(stream, csv_snapshot(run))
     return stream.getvalue()

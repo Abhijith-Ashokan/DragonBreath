@@ -142,11 +142,11 @@ class SpikeTests(unittest.TestCase):
     def test_above_50_resets_both_active_cooldowns(self):
         self.moderate()
         self.hold(48,20)
-        self.hold(45,10)
+        self.hold(45,5)
         self.assertEqual(self.poll(51)['quiet_floor'],40)
         self.assertIn('30 s left',self.poll(50)['quiet_reason'])
-        self.assertEqual(self.hold(46,10)['quiet_floor'],40)
-        self.assertEqual(self.hold(46,4)['quiet_floor'],31)
+        self.assertEqual(self.hold(46,5)['quiet_floor'],40)
+        self.assertEqual(self.poll(46)['quiet_floor'],31)
 
     def test_warm_sample_at_expiry_no_negative_countdown(self):
         self.moderate()
@@ -159,7 +159,7 @@ class SpikeTests(unittest.TestCase):
         self.assertEqual(self.poll(50)['quiet_floor'],31)
 
     def test_fast_timer_can_reset_without_losing_fallback(self):
-        for first, last in ((20,10),(29,1),(30,0)):
+        for first, last in ((20,5),(25,5),(29,1),(30,0)):
             with self.subTest(first=first):
                 self.setUp()
                 self.moderate()
@@ -169,15 +169,15 @@ class SpikeTests(unittest.TestCase):
                 self.assertEqual(self.poll(38)['quiet_floor'],31)
         self.setUp()
         self.moderate()
-        for temp in ([45]*9+[48])*3:
+        for temp in ([45]*5+[48])*5:
             self.assertEqual(self.poll(temp)['quiet_floor'],40)
         self.assertEqual(self.poll(48)['quiet_floor'],31)
 
     def test_rebound_during_fast_release_does_not_lose_fallback(self):
         from unittest.mock import patch
         self.moderate()
-        self.hold(48,12)
-        self.hold(45,10)
+        self.hold(48,17)
+        self.hold(45,5)
         save=self.io.save
         def warm(record):
             save(record)
@@ -202,6 +202,28 @@ class SpikeTests(unittest.TestCase):
         self.assertEqual([v for a,v in self.io.log if a==0x72],[31,47,31])
         self.assertEqual(self.hold(40,5)['quiet_floor'],31)
         self.moderate()
+
+    def test_moderate_cooldown_needs_five_elapsed_seconds(self):
+        self.moderate()
+        self.assertIn('5 s more', self.poll(46)['quiet_reason'])
+        self.hold(45,4)
+        self.assertEqual(self.poll(46,.99)['quiet_floor'],40)
+        self.assertEqual(self.poll(46,.01)['quiet_floor'],31)
+
+    def test_moderate_cooldown_at_exact_limit_can_reheat(self):
+        self.moderate()
+        self.hold(46,5)
+        self.assertEqual(self.poll(47)['quiet_floor'],40)
+        self.assertEqual(self.hold(46,5)['quiet_floor'],40)
+        self.assertEqual(self.poll(58)['quiet_floor'],47)
+
+    def test_moderate_release_still_requires_full_cool_interval(self):
+        self.hold(46,65)
+        self.moderate()
+        self.assertEqual(self.hold(40,6)['quiet_floor'],31)
+        self.assertEqual(self.hold(40,9)['quiet_floor'],31)
+        self.assertEqual(self.hold(40,15)['quiet_floor'],31)
+        self.assertEqual(self.poll(40)['quiet_floor'],0)
 
     def test_hot_cooldown_needs_five_elapsed_seconds(self):
         self.assertEqual(self.poll(64)['quiet_floor'],47)
@@ -322,8 +344,8 @@ class SpikeTests(unittest.TestCase):
                                cpu=core.QUIET_CPU, gpu=core.GPU), True)
         self.hold(39,7)
         self.moderate()
-        self.assertEqual(self.hold(46,10)['quiet_floor'],40)
-        self.assertEqual(self.hold(46,4)['quiet_floor'],31)
+        self.assertEqual(self.hold(46,5)['quiet_floor'],40)
+        self.assertEqual(self.poll(46)['quiet_floor'],31)
         self.assertEqual(self.hold(36,90)['quiet_floor'],31)
 
     def test_close_reads_are_not_separate_seconds_of_heat(self):

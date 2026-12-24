@@ -174,9 +174,9 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(run.diagnostics.possible,1)
         self.assertIn('Checked',run.trace_text())
         rows=list(csv.DictReader(io.StringIO(csv_text(run))))
-        self.assertEqual(len(rows),191)
-        self.assertEqual(len({r['sample'] for r in rows}),191)
-        row=rows[5]
+        self.assertEqual(len(rows),215)
+        self.assertEqual(len({r['sample'] for r in rows}),215)
+        row=rows[10]
         self.assertEqual(row['cpu_period_1'],'78')
         self.assertEqual(row['cpu_raw_rpm'],'6128')
         self.assertEqual(row['cpu_checked_rpm'],'1859')

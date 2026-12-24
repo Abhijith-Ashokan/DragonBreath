@@ -137,10 +137,10 @@ class FanStopTests(unittest.TestCase):
         self.x.restore()
         self.x.request(command('apply'),True)
         self.assertIn('above 50 °C',self.advance(6,temp=52)['quiet_reason'])
-        self.assertIn('10 s more',self.advance(temp=38)['quiet_reason'])
-        self.assertIn('1 s more',self.advance(9,temp=38)['quiet_reason'])
+        self.assertIn('5 s more',self.advance(temp=38)['quiet_reason'])
+        self.assertIn('1 s more',self.advance(4,temp=38)['quiet_reason'])
         self.assertEqual(self.advance(temp=38)['quiet_floor'],31)
-        self.assertEqual(self.advance(45,temp=38)['quiet_floor'],0)
+        self.assertEqual(self.advance(50,temp=38)['quiet_floor'],0)
 
     def test_needs_cool_trial(self):
         self.x.restore()

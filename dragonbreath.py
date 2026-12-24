@@ -19,8 +19,8 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import controller as core
 from plots import adjust, drag_values, draw_curve, draw_history, hit_test
-from preferences import Preferences, atomic_text
-from diagnostics import csv_text, checked, display
+from preferences import Preferences, atomic_output
+from diagnostics import csv_snapshot, write_csv, checked, display
 from tray import Tray
 from run_stats import IntelPackage, RunHistory
 from sleep_guard import SleepGuard
@@ -326,13 +326,15 @@ class DragonBreath(Adw.Application):
                 self.run_note.set_text('Choose a local file ending in .csv.')
                 return
             # Snapshot on the UI thread, keep disk I/O off the polling path.
-            data=csv_text(run)
+            snapshot=csv_snapshot(run)
+            self.run_note.set_text('Exporting CSV…')
             def save():
                 try:
-                    atomic_text(Path(path),data)
+                    with atomic_output(Path(path)) as output:
+                        write_csv(output,snapshot)
                     message='Saved '+Path(path).name
                 except (OSError,ValueError):
-                    message='Could not save CSV. Choose a writable local folder.'
+                    message='Export failed. Check the recording and destination folder.'
                 GLib.idle_add(self.run_note.set_text,message)
             threading.Thread(target=save,daemon=True).start()
         finally:
@@ -358,9 +360,11 @@ class DragonBreath(Adw.Application):
         self.live_log=None
         for run in ([self.runs.current] if self.runs.current else [])+self.runs.completed:
             title=label('','gl-pct',True)
-            export=button('Export CSV',lambda r=run:self.export_run(r),'gl-tab')
+            partial=run.partial_export()
+            export=button('Export partial CSV' if partial else 'Export CSV',lambda r=run:self.export_run(r),'gl-tab')
             export.set_sensitive(bool(run.trace))
-            export.set_tooltip_text('Save the latest samples and retained events from this run')
+            export.set_tooltip_text('Only retained samples are available for this older run' if partial
+                                    else 'Save every sample through the time you confirm the export')
             title.set_wrap(True)
             date=label('','dim-label gl-note')
             cpu,gpu=label(),label()
@@ -909,12 +913,12 @@ class DragonBreath(Adw.Application):
         elif op!='boost' and self.policy()=='quiet':
             msg='Test Quiet for 90 seconds?' if op=='test' else 'Apply continuous Quiet?'
             detail+='\n\nQuiet starts at 40% to confirm rotation, then requests 31% up to 50 °C. ' \
-                    'The CPU fan stays on at idle. The 40% hold can end after 10 seconds at or below 46 °C. ' \
+                    'The CPU fan stays on at idle. ' \
                     'The GPU curve stays unchanged. Stop if the fan stalls or pulses.'
             if op=='test':
                 detail+=' Stay at idle for 90 seconds. The trial checks sustained rotation and restores Automatic.'
         if op!='boost' and self.policy() in ('quiet','quiet-stop'):
-            detail+=' The 47% hold can end after 5 seconds at or below 46 °C.'
+            detail+=' The 40% and 47% holds can end after 5 seconds at or below 46 °C.'
         if op!='boost':
             detail+='\n\nCPU %   '+'  '.join(map(str,self.values[0]))+'\nGPU %   '+'  '.join(map(str,self.values[1]))
         if op=='apply' and not self.demo:

@@ -52,7 +52,8 @@ if '--spike' in sys.argv:
     assert run.checked_fan.starts == 2 and run.diagnostics.possible == 0
     assert any(row.cpu==52 and row.cpu_pct==40 and row.minimum==31 for row in run.diagnostics.rows())
     assert 'Quiet request (hot)' in run.diagnostics.event_text()
-    assert 'cpu_checked_rpm' in g.csv_text(run)
+    from diagnostics import csv_text
+    assert 'cpu_checked_rpm' in csv_text(run)
     stats = run.fan
     assert stats.starts == stats.hot == 2 and stats.early == 0, stats
     assert stats.high_ms > stats.above_low_ms > 0 and stats.low_ms > 0

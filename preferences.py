@@ -1,4 +1,5 @@
 """Per-user profiles and opt-in session startup. Never imported by the EC helper."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -17,17 +18,24 @@ Comment=Open the cooling dashboard without connecting to hardware
 PRESETS = ('quiet', 'steady', 'performance', 'custom')
 
 
-def atomic_text(path, text):
+@contextmanager
+def atomic_output(path, binary=False):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as f:
+    mode = {'mode': 'wb'} if binary else {'mode': 'w', 'encoding': 'utf-8', 'newline': ''}
+    with tempfile.NamedTemporaryFile(**mode, dir=path.parent, delete=False) as f:
         temp = Path(f.name)
         try:
-            f.write(text)
+            yield f
             f.flush()
             os.fsync(f.fileno())
             temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def atomic_text(path, text):
+    with atomic_output(path) as output:
+        output.write(text)
 
 
 def validate(name, pair):

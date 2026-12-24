@@ -5,14 +5,15 @@ import json
 import os
 from pathlib import Path
 import time
+import uuid
 
-from preferences import atomic_text
-from diagnostics import Diagnostics
+from preferences import atomic_output, atomic_text
+from diagnostics import Diagnostics, Recording, RECENT
 
 MAX_HISTORY_BYTES = 8 * 1024 * 1024
 
 LIMIT = 50
-TRACE_LIMIT = 180
+TRACE_LIMIT = RECENT
 TRACE_KEYS = ('cpu', 'intel', 'cr', 'gpu', 'gr', 'quiet_floor')
 CHANNELS = ('cpu', 'gpu', 'cr', 'gr')
 KINDS = {'test': 'Trial', 'apply': 'Applied', 'boost': 'Boost'}
@@ -214,6 +215,17 @@ class Run:
     fan: FanStats | None = None
     diagnostics: Diagnostics | None = None
     checked_fan: FanStats | None = None
+    archive: str | None = None
+
+    def __post_init__(self):
+        # Runtime-only state, excluded from the history index.
+        self._recording = None
+        self._archive_path = None
+
+    def partial_export(self):
+        if self._recording is not None or self.archive:
+            return False
+        return self.samples > (len(self.diagnostics.rows()) if self.diagnostics else len(self.trace))
 
     def observe(self, sample):
         self.samples += 1
@@ -260,6 +272,10 @@ class Run:
                 and type(self.interrupted) is bool and isinstance(self.ranges, dict)):
             raise ValueError('Invalid run')
         datetime.fromisoformat(self.started)
+        if self.archive is not None and (not isinstance(self.archive, str)
+                or len(self.archive) != 32 or uuid.UUID(hex=self.archive).hex != self.archive
+                or self.diagnostics is None):
+            raise ValueError('Invalid recording ID')
         if self.fan is not None:
             if isinstance(self.fan, dict):
                 self.fan = FanStats(**self.fan)
@@ -293,8 +309,10 @@ class RunHistory:
     def __init__(self, base=None):
         state = Path(base or os.getenv('XDG_STATE_HOME') or Path.home()/'.local/state')
         self.path = state/'dragonbreath'/'runs.json'
+        self.folder = self.path.parent/'recordings'
         self.current = None
         self.completed = []
+        self._expired = set()
         self.error = ''
         self.writable = True
         try:
@@ -307,6 +325,8 @@ class RunHistory:
                 runs = [Run(**row) for row in rows]
                 for run in runs:
                     run.validate()
+                    if run.archive:
+                        run._archive_path = self.folder/(run.archive+'.jsonl.gz')
                 self.completed = runs
         except (OSError, ValueError, TypeError, RecursionError):
             self.writable = False
@@ -331,10 +351,12 @@ class RunHistory:
         if sample.get('cpu_periods') and sample.get('gpu_periods'):
             if self.current.diagnostics is None:
                 self.current.diagnostics = Diagnostics()
+                self.current._recording = Recording()
                 self.current.checked_fan = FanStats()
             ms = int(elapsed * 1000)
             speed = self.current.diagnostics.observe(sample, self.current.samples, ms)
             self.current.checked_fan.observe(dict(sample, cr=speed), ms)
+            self.current._recording.append(self.current.diagnostics.recent[-1])
 
     def finish(self, interrupted=False):
         if not self.current:
@@ -344,14 +366,38 @@ class RunHistory:
         if not interrupted:
             run.seconds = int(time.monotonic() - self.start)
         self.completed.insert(0, run)
+        self._expired.update(old._archive_path for old in self.completed[LIMIT:] if old.archive)
         del self.completed[LIMIT:]
+        if run.samples <= RECENT:
+            # The summary already contains all samples for short runs.
+            run._recording = None
         # Commit only after the run, never on the one-second polling path.
         if self.writable:
             try:
+                # Retry any earlier run retained in memory after a write failure.
+                for entry in self.completed:
+                    if entry._recording is None:
+                        continue
+                    key = uuid.uuid4().hex
+                    path = self.folder/(key+'.jsonl.gz')
+                    with atomic_output(path, binary=True) as output:
+                        output.writelines(entry._recording.snapshot())
+                    entry.archive = key
+                    entry._archive_path = path
+                    entry._recording = None
                 data = json.dumps([asdict(r) for r in self.completed], separators=(',', ':'))+'\n'
                 if len(data) > MAX_HISTORY_BYTES:
                     raise ValueError('Oversized history')
                 atomic_text(self.path, data)
                 self.error = ''
             except (OSError, ValueError):
-                self.error = 'Could not save run history. New results remain in memory.'
+                self.error = 'Could not save all run data. Export this session before quitting.'
+                return
+            # Only prune our own expired files once the new index has committed.
+            kept = {r._archive_path for r in self.completed}
+            for path in self._expired - kept:
+                try:
+                    path.unlink(missing_ok=True)
+                    self._expired.remove(path)
+                except OSError:
+                    self.error = 'Could not remove an expired recording.'
