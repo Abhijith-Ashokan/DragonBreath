@@ -1,8 +1,10 @@
 """Simulate an applied profile through tray hiding and a power transition.
 
 Uses the real GUI event loop, simulator process and helper protocol. Desktop
-widgets, tray host, and logind are stand-ins. No physical device is opened.
+widgets, tray host, desktop power services and logind are stand-ins. No physical device is opened.
 """
+import csv
+import io
 import os
 import subprocess
 import sys
@@ -11,6 +13,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from diagnostics import csv_text
 from test_close import gui, GLib
 
 
@@ -29,14 +32,16 @@ def main():
         return popen([sys.executable, '-I', str(Path(__file__).with_name('demo.py'))], **kwargs)
 
     with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state), \
-            patch.object(gui, 'Tray'), patch.object(gui, 'SleepGuard'), patch.object(gui, 'IntelPackage'), \
+            patch.object(gui, 'PowerStatus') as power, patch.object(gui, 'Tray'), patch.object(gui, 'SleepGuard'), patch.object(gui, 'IntelPackage'), \
             patch.object(gui.subprocess, 'Popen', side_effect=simulator):
         app = gui.DragonBreath(False, start_in_tray=True)
+        power.return_value.snapshot.return_value = dict(power_source='Battery', power_profile='power-saver')
         app.intel.read.return_value = 42
         app.do_activate()
         app.win.close.side_effect = app.close_window
         app.tray_status(True)
         assert not app.win.present.called and app.proc is None
+        power.assert_not_called()
         app.win.get_visible.return_value = False
         with patch.object(app, 'confirm') as confirm:
             app.toggle_quiet(False)
@@ -65,6 +70,8 @@ def main():
             assert app.close_window()
             app.win.set_visible.assert_called_with(False)
             app.win.get_visible.return_value = False
+            assert 'power_source' not in app.sample and 'power_profile' not in app.sample
+            power.return_value.snapshot.return_value = dict(power_source='AC', power_profile='balanced')
             wait(lambda: app.runs.current and app.runs.current.samples >= 4, 6)
             assert app.control and app.sample['active'] == 'apply'
             app.tray.update.assert_called_with(app.sample, 'Applied · Steady')
@@ -84,6 +91,9 @@ def main():
             assert app.runs.current is None
             runs = gui.RunHistory(state).completed
             assert [r.kind for r in runs] == ['apply', 'apply', 'test', 'apply']
+            exported = list(csv.DictReader(io.StringIO(csv_text(runs[1]))))
+            assert exported[0]['power_source'] == 'Battery' and exported[0]['power_profile'] == 'power-saver'
+            assert exported[-1]['power_source'] == 'AC' and exported[-1]['power_profile'] == 'balanced'
             assert all(row[2] == 42 for row in runs[1].trace)
             assert runs[1].samples >= 4 and runs[1].ranges['cr'][0] > 0
             app.quit_app()

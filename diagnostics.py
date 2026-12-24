@@ -9,6 +9,10 @@ from typing import NamedTuple
 
 from controller import agree, fan_rpm
 
+POWER_SOURCES = ('AC', 'Battery')
+POWER_PROFILES = ('power-saver', 'balanced', 'performance')
+POWER_COLUMNS = ['power_source', 'power_profile']
+
 WINDOW = 5
 MAX_EVENTS = 12
 RECENT = 180
@@ -42,6 +46,9 @@ class Row(NamedTuple):
     gpu_periods: list
     request: str | None
     events: list
+    # Defaults also decode pre-0.4.13 JSON history and compressed 13-field rows.
+    power_source: str | None = None
+    power_profile: str | None = None
 
     def validate(self, samples, seconds):
         def integer(v, limit):
@@ -57,6 +64,8 @@ class Row(NamedTuple):
                 and all(type(p) is list and 1 <= len(p) <= 3 and
                         all(integer(t, 65535) for t in p)
                         for p in (self.cpu_periods, self.gpu_periods))
+                and self.power_source in (*POWER_SOURCES, None)
+                and self.power_profile in (*POWER_PROFILES, None)
                 and self.request in (*REQUESTS, None)
                 and type(self.events) is list and len(self.events) <= len(EVENTS)
                 and all(tag in EVENTS for tag in self.events)):
@@ -69,7 +78,10 @@ class Row(NamedTuple):
         for periods in (self.cpu_periods, self.gpu_periods):
             values.extend([fan_rpm(periods[0]), *checked(periods), *periods,
                            *([None]*(3-len(periods)))])
-        return values
+        return values + [self.power_source, self.power_profile]
+
+    def power_text(self):
+        return ' · '.join(v for v in (self.power_source, self.power_profile) if v)
 
 
 def display(value):
@@ -114,10 +126,14 @@ class Diagnostics:
                 previous = row.number
 
     def observe(self, sample, number, ms):
+        source = sample.get('power_source')
+        profile = sample.get('power_profile')
         row = Row(number, ms, sample['cpu'], sample.get('intel'), sample['gpu'],
                   sample.get('watts'), sample.get('quiet_floor'), sample.get('cpu_pct'),
                   sample.get('gpu_pct'), sample['cpu_periods'], sample['gpu_periods'],
-                  sample.get('quiet_start'), [])
+                  sample.get('quiet_start'), [],
+                  source if source in POWER_SOURCES else None,
+                  profile if profile in POWER_PROFILES else None)
         prev = self.recent[-1] if self.recent else None
         if prev is None or not 0 <= ms-prev.ms <= 3000:
             prev = None
@@ -180,6 +196,8 @@ class Diagnostics:
             if row.watts is not None:
                 context += f'   ·   {row.watts:.1f} W'
             lines.append(context)
+            if row.power_text():
+                lines.append(row.power_text())
             for chip, periods, pct in [('CPU',row.cpu_periods,row.cpu_pct),
                                        ('GPU',row.gpu_periods,row.gpu_pct)]:
                 if chip == 'GPU' and not any(t.startswith(chip) for t in tags):
@@ -199,13 +217,14 @@ class Diagnostics:
                 f'Possible firmware starts during Quiet fan stop   {self.possible}')
 
     def table(self):
-        lines = ['     s   CPU Intel CPU raw Checked EC% Min%      W   GPU GPU raw Checked EC%']
+        lines = ['     s   CPU Intel CPU raw Checked EC% Min%      W   GPU GPU raw Checked EC%   Source    Power profile']
         for r in reversed(self.recent):
             values = [r.ms//1000,r.cpu,r.intel,fan_rpm(r.cpu_periods[0]),
                       checked(r.cpu_periods)[0],r.cpu_pct,r.minimum,r.watts,r.gpu,
                       fan_rpm(r.gpu_periods[0]),checked(r.gpu_periods)[0],r.gpu_pct]
             lines.append(' '.join(display(v).rjust(w) for v,w in zip(
-                values,(6,5,5,7,7,3,4,6,5,7,7,3))))
+                values,(6,5,5,7,7,3,4,6,5,7,7,3))) +
+                         f'   {display(r.power_source):<9} {display(r.power_profile)}')
         return '\n'.join(lines)
 
 
@@ -290,14 +309,14 @@ def write_csv(stream, snapshot):
         for chip in ('cpu','gpu'):
             columns += [chip+'_'+key for key in ('raw_rpm','checked_rpm','check',
                                                  'period_1','period_2','period_3')]
-        writer.writerow(columns)
+        writer.writerow(columns + POWER_COLUMNS)
         for row in rows:
             writer.writerow(prefix+row.csv_fields())
     else:
         writer.writerow(columns+['elapsed_s','ec_cpu_c','intel_c','cpu_raw_rpm',
-                                 'ec_gpu_c','gpu_raw_rpm','quiet_min_pct'])
+                                 'ec_gpu_c','gpu_raw_rpm','quiet_min_pct'] + POWER_COLUMNS)
         for row in rows:
-            writer.writerow(prefix+row)
+            writer.writerow(prefix+row+[None, None])
 
 
 def csv_text(run):

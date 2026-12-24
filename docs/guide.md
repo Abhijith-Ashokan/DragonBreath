@@ -154,6 +154,21 @@ During a trial or applied session the cards show **Run min–max** for each chip
 - The last 50 summaries and their sample histories are saved locally when runs end, under `$XDG_STATE_HOME/dragonbreath/runs.json` (normally `~/.local/state/dragonbreath/runs.json`). In v0.4.11, new recordings over 180 samples also use private compressed files in the adjacent `recordings/` directory. They expire with their summaries. Keep these files together when backing up history. Demo results are temporary. To clear all history, quit and remove both `runs.json` and the `recordings/` directory. Older summaries remain readable without sample history.
 - The label **Trial** records a measurement session, including early cancellation. Only the helper can approve a trial. A disconnected run is marked interrupted. An abrupt app crash can lose the current record. History never authorizes or reapplies a profile.
 
+### Power source and desktop profile
+
+From v0.4.13, the last two CSV columns record the desktop power state for each sample of an applied profile, trial or Cooler Boost run. Existing columns retain their order.
+
+| CSV field | What it records |
+| --- | --- |
+| `profile` | DragonBreath fan profile, such as Quiet · Fan stop |
+| `package_w` | CPU package power in watts when available |
+| `power_source` | `Battery` or `AC` from [UPower OnBattery](https://upower.freedesktop.org/docs/UPower.html) |
+| `power_profile` | `power-saver`, `balanced` or `performance` from [ActiveProfile](https://upower.pages.freedesktop.org/power-profiles-daemon/gdbus-org.freedesktop.UPower.PowerProfiles.html) |
+
+**Run history** shows the latest available sample for each session. **Sensor history** and **Fan events** show the power context at the corresponding sample. To check changes, record a run, note the time of a charger or desktop profile change and compare the rows before and after that time. Use `elapsed_ms` to measure durations. A profile can stay the same when you plug in or unplug.
+
+The GUI reads cached system D-Bus properties and supports the older `net.hadess.PowerProfiles` interface. Changes can appear a sample or more after a physical event. These readings describe what the desktop reported. They do not measure charging current, battery drain or CPU frequency limits. Missing or unsupported readings are blank in CSV, including during service startup, for older recordings and in the simulator. The app never fills previous samples from current settings. It does not change power profiles or use these fields for fan decisions.
+
 ### Reading a fan event
 
 1. Open **Run history → Fan events** after a spin-up. A Quiet request records a change in the minimum. A start means checked RPM moved from zero to a positive value within three seconds. **Possible firmware start** marks a CPU start with the Quiet minimum at zero on both polls and no new request. An intervening temperature spike, sensor lag or inconsistent telemetry can produce the same pattern.

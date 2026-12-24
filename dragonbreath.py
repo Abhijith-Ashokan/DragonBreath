@@ -24,6 +24,7 @@ from diagnostics import csv_snapshot, write_csv, checked, display
 from tray import Tray
 from run_stats import IntelPackage, RunHistory
 from sleep_guard import SleepGuard
+from power_status import PowerStatus
 from version import VERSION
 
 CSS=b"""
@@ -72,6 +73,7 @@ class DragonBreath(Adw.Application):
         self.prefs=Preferences(self.demo_config.name if demo else None)
         self.runs=RunHistory(self.demo_config.name if demo else None)
         self.intel=None if demo else IntelPackage()
+        self.power=None
         self.guard=SleepGuard(self.prepare_sleep)
         self.requests=collections.deque()
         self.saved_profile=None
@@ -423,6 +425,7 @@ class DragonBreath(Adw.Application):
                                     else 'Save every sample through the time you confirm the export')
             title.set_wrap(True)
             date=label('','dim-label gl-note')
+            date.set_wrap(True)
             cpu,gpu=label(),label()
             overview=label('','gl-note')
             overview.set_wrap(True)
@@ -482,7 +485,13 @@ class DragonBreath(Adw.Application):
         if trace.get_expanded():
             text.set_text(run.trace_text())
         title.set_text(('Live · ' if run is self.runs.current else '')+run.heading())
-        date.set_text(f"{run.started[:19].replace('T',' ')}   ·   {run.samples:,} samples")
+        stamp=f"{run.started[:19].replace('T',' ')}   ·   {run.samples:,} samples"
+        if run.diagnostics and run.diagnostics.recent:
+            context=run.diagnostics.recent[-1].power_text()
+            if context:
+                when='Now' if run is self.runs.current else 'Last sample'
+                stamp+=f'   ·   {when}   {context}'
+        date.set_text(stamp)
         cpu.set_text('CPU    '+run.summary(0))
         gpu.set_text('GPU    '+run.summary(1))
 
@@ -1082,6 +1091,8 @@ class DragonBreath(Adw.Application):
         self.confirm(msg,detail,'Start',lambda:self.command(op))
 
     def launch(self,control):
+        if not self.demo and self.power is None:
+            self.power=PowerStatus()
         self.tray_auth=None
         self.switching_quiet=False
         old=self.proc
@@ -1200,7 +1211,9 @@ class DragonBreath(Adw.Application):
         if s.get('watts') is not None:
             intel.append(f"{s['watts']:.1f} W")
         self.intel_label.set_text(' · '.join(intel))
-        self.update_runs(dict(s,intel=package))
+        # Only the recording receives desktop power metadata. Leave helper data intact.
+        power=self.power.snapshot() if self.power and s['active'] else {}
+        self.update_runs(dict(s,intel=package,**power))
         if old_floor!=s.get('quiet_floor'):
             self.sync()
         for i,(t,r,plot) in enumerate(self.metrics):
