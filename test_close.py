@@ -145,6 +145,7 @@ class CloseTests(unittest.TestCase):
         with patch.object(gui,'Tray'), patch.object(gui.Gtk,'CheckButton') as checkbox:
             a.do_activate()
         checkbox.assert_any_call(label='Allow fan stop',active=True)
+        checkbox.assert_any_call(label='Disable Turbo Boost',active=True)
         self.assertIsNone(a.proc)
         self.assertFalse(a.control)
         self.assertEqual(a.profile_name(),'Quiet · Fan stop')
@@ -479,6 +480,7 @@ class CloseTests(unittest.TestCase):
                               restored_application=True))
         cmd=json.loads(a.proc.stdin.write.call_args.args[0])
         self.assertEqual(cmd['policy'],'quiet-stop')
+        self.assertIs(cmd['disable_turbo'],True)
         self.assertEqual(cmd['op'],'apply')
         self.assertEqual(a.proc.stdin.write.call_count,2)
 
@@ -575,6 +577,37 @@ class CloseTests(unittest.TestCase):
         self.assertIsNone(a.proc)
         a.tray.set_quiet.assert_called_with(False,True)
         a.win.set_visible.assert_called_with(False)
+
+    def test_tray_auth_requires_same_turbo_choice(self):
+        a=self.start_hidden()
+        a.tray_status(True)
+        a.confirm=MagicMock()
+        a.toggle_quiet(False)
+        self.assertIn('Turbo Boost for all apps',a.confirm.call_args.args[1])
+        a.disable_turbo=False
+        a.confirm.call_args.args[3]()
+        self.assertIsNone(a.proc)
+
+    def test_turbo_opt_out_is_session_only_and_fixed_profiles_omit_it(self):
+        import json
+        a=self.a
+        a.win=None
+        with patch.object(gui,'Tray'):
+            a.do_activate()
+        a.turbo_toggle=MagicMock()
+        a.turbo_toggle.get_active.return_value=False
+        a.turbo_changed(a.turbo_toggle)
+        a.proc=MagicMock()
+        a.confirm=MagicMock()
+        a.ask('apply')
+        self.assertIn('unchanged',a.confirm.call_args.args[1])
+        a.confirm.call_args.args[3]()
+        self.assertIs(json.loads(a.proc.stdin.write.call_args.args[0])['disable_turbo'],False)
+        a.waiting=False
+        a.preset('Steady')
+        a.command('test')
+        self.assertNotIn('disable_turbo',json.loads(a.proc.stdin.write.call_args.args[0]))
+        self.assertTrue(gui.DragonBreath(False).disable_turbo)
 
     def test_tray_auth_hot_or_lost_never_deferred(self):
         a=self.start_hidden()

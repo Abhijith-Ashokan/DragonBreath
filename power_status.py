@@ -1,4 +1,5 @@
 """Read-only desktop power context for recordings. No fan or power controls."""
+from pathlib import Path
 from gi.repository import Gio, GLib
 
 from diagnostics import POWER_PROFILES
@@ -6,6 +7,22 @@ from diagnostics import POWER_PROFILES
 UPOWER = 'org.freedesktop.UPower'
 PROFILES = 'org.freedesktop.UPower.PowerProfiles'
 LEGACY = 'net.hadess.PowerProfiles'
+
+
+def cpu_frequency_mhz(root=Path('/sys/devices/system/cpu/cpufreq')):
+    """Highest reported current policy frequency in MHz. No estimate if missing."""
+    highest = 0
+    try:
+        for path in root.glob('policy[0-9]*/scaling_cur_freq'):
+            try:
+                khz = int(path.read_text(encoding='ascii').strip())
+            except (OSError, ValueError):
+                continue
+            if 1000 <= khz <= 10000000:
+                highest = max(highest, khz)
+    except OSError:
+        return None
+    return (highest + 500)//1000 if highest else None
 
 
 class PowerStatus:
@@ -45,5 +62,5 @@ class PowerStatus:
         profile = self._property(PROFILES, 'ActiveProfile', 's')
         if profile is None:
             profile = self._property(LEGACY, 'ActiveProfile', 's')
-        return dict(power_source=source,
+        return dict(power_source=source, cpu_freq_mhz=cpu_frequency_mhz(),
                     power_profile=profile if profile in POWER_PROFILES else None)

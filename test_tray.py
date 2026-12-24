@@ -64,6 +64,13 @@ class TrayTests(unittest.TestCase):
             idle.assert_called_once_with(self.tray.quit_app)
             self.tray.present.assert_not_called()
 
+    def test_reports_observed_boost_permission(self):
+        self.tray.bus=Mock()
+        for value,text in ((False,'Turbo off'),(True,'Turbo allowed'),(None,'Turbo unknown')):
+            self.tray.update(dict(cpu=41,gpu=35,cr=1859,gr=0,turbo_enabled=value))
+            cpu=self.send('GetLayout',V('(iias)',(3,0,[])))[1][1]
+            self.assertIn(text,cpu['label'])
+
     def test_live_labels_and_reset(self):
         self.tray.bus=Mock()
         status={'cpu':41,'gpu':35,'cr':2402,'gr':0}

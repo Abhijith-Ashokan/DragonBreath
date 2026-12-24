@@ -93,6 +93,7 @@ class DragonBreath(Adw.Application):
         self.selected=0
         self.adaptive=True
         self.allow_stop=True
+        self.disable_turbo=True
         self.switching_quiet=False
         self.values=[list(core.QUIET_CPU),list(core.GPU)]
         self.last=0
@@ -241,8 +242,12 @@ class DragonBreath(Adw.Application):
         self.stop_toggle=Gtk.CheckButton(label='Allow fan stop',active=self.allow_stop)
         self.stop_toggle.connect('toggled',self.stop_changed)
         self.stop_toggle.set_tooltip_text('Quiet only · Start after 3 seconds at 46–50 °C or immediately above 50 °C.')
-        details=add(box(),self.description,self.stop_toggle,self.precise)
-        self.editor=add(box(True,4,('card','gl-card')),row,details,self.plot,self.knobs)
+        self.turbo_toggle=Gtk.CheckButton(label='Disable Turbo Boost',active=self.disable_turbo)
+        self.turbo_toggle.connect('toggled',self.turbo_changed)
+        self.turbo_toggle.set_tooltip_text('Quiet only · Limit CPU boost for all apps during this run. Restore the prior setting on exit.')
+        self.quiet_settings=add(box(),self.stop_toggle,self.turbo_toggle)
+        details=add(box(),self.description,self.precise)
+        self.editor=add(box(True,4,('card','gl-card')),row,details,self.quiet_settings,self.plot,self.knobs)
         self.boost=button('Cooler Boost · 60 s',lambda:self.ask('boost'))
         self.restore=button('Restore original',lambda:self.command('restore'))
         self.trial=button('Test 30 s',lambda:self.ask('test'),'gl-action')
@@ -663,6 +668,7 @@ class DragonBreath(Adw.Application):
         process=self.proc
         switching=self.can_switch_to_quiet()
         stop=self.allow_stop
+        disable=self.disable_turbo
         token=self.tray_prompt=object()
         self.update_tray_quiet()
 
@@ -676,7 +682,8 @@ class DragonBreath(Adw.Application):
                     self.minimize()
                 return
             if (self.proc is not process or self.quiet_options()!=(checked,True)
-                    or self.can_switch_to_quiet()!=switching or self.allow_stop!=stop):
+                    or self.can_switch_to_quiet()!=switching or self.allow_stop!=stop
+                    or self.disable_turbo!=disable):
                 self.message.set_text('Session changed. Check the current mode before trying again.')
                 return
             if checked:
@@ -695,7 +702,7 @@ class DragonBreath(Adw.Application):
                 self.launch(True)
                 if self.proc:
                     # Only the first fresh sample of this authorized helper may apply.
-                    self.tray_auth=(self.proc,stop,core.clock(),time.monotonic())
+                    self.tray_auth=(self.proc,stop,disable,core.clock(),time.monotonic())
                     self.refresh()
 
         if checked:
@@ -709,6 +716,7 @@ class DragonBreath(Adw.Application):
                 body+='Ubuntu will request administrator access. '
             body+=('Quiet uses experimental controller writes and keeps running in the tray. '
                    'Close other fan tools. Stay nearby and check rotation. Restore before sleep or shutdown.')
+            body+=self.turbo_detail()
             action='Apply Quiet'
         self.confirm(title,body,action,lambda:respond(True),lambda:respond(False))
 
@@ -828,6 +836,19 @@ class DragonBreath(Adw.Application):
             self.allow_stop=widget.get_active()
             self.refresh()
 
+    def turbo_changed(self,widget):
+        if self.editable():
+            self.disable_turbo=widget.get_active()
+            self.refresh()
+
+    def turbo_detail(self):
+        if self.demo:
+            return '\n\nTurbo Boost is simulated.'
+        if self.disable_turbo:
+            return ('\n\nQuiet disables Intel Turbo Boost for all apps during this run. '
+                    'CPU-intensive tasks may slow down. Ending Quiet restores the previous setting.')
+        return '\n\nQuiet will leave Intel Turbo Boost unchanged.'
+
     def policy(self):
         if not self.adaptive or self.values!=PROFILES['Quiet']:
             return 'fixed'
@@ -897,7 +918,7 @@ class DragonBreath(Adw.Application):
                 target='Quiet with fan stop' if self.allow_stop else 'continuous Quiet'
                 self.confirm('Switch to '+target+'?',
                     'DragonBreath will restore Automatic, verify the original settings and '
-                    'apply Quiet without a trial. Stay nearby and check fan rotation.',
+                    'apply Quiet without a trial. Stay nearby and check fan rotation.'+self.turbo_detail(),
                     'Switch to Quiet',self.switch_to_quiet)
             return
         self.saved_profile=None
@@ -921,7 +942,9 @@ class DragonBreath(Adw.Application):
             else:
                 b.remove_css_class('suggested-action')
         fan_stop=self.policy()=='quiet-stop'
+        self.quiet_settings.set_visible(self.policy()!='fixed')
         self.stop_toggle.set_visible(self.policy()!='fixed')
+        self.turbo_toggle.set_sensitive(self.editable() and not self.drag)
         self.stop_toggle.set_sensitive(self.editable() and not self.drag)
         self.description.set_text(preset+'   ·   '+{
             'Quiet':('46–50 °C for 3 s · 31% running · Stop after cooling to 41 °C' if fan_stop else
@@ -1084,6 +1107,7 @@ class DragonBreath(Adw.Application):
                 detail+=' Stay at idle for 90 seconds. The trial checks sustained rotation and restores Automatic.'
         if op!='boost' and self.policy() in ('quiet','quiet-stop'):
             detail+=' The 40% and 47% holds can end after 5 seconds at or below 46 °C.'
+            detail+=self.turbo_detail()
         if op!='boost':
             detail+='\n\nCPU %   '+'  '.join(map(str,self.values[0]))+'\nGPU %   '+'  '.join(map(str,self.values[1]))
         if op=='apply' and not self.demo:
@@ -1176,6 +1200,8 @@ class DragonBreath(Adw.Application):
         req={'op':op}
         if op in ('test','apply'):
             req.update(cpu=self.values[0],gpu=self.values[1],policy=self.policy())
+            if self.policy()!='fixed':
+                req['disable_turbo']=self.disable_turbo
         try:
             self.proc.stdin.write(json.dumps(req).encode()+b'\n')
             self.requests.append(op)
@@ -1210,6 +1236,8 @@ class DragonBreath(Adw.Application):
         intel = [] if package is None else [f'Package {package} °C']
         if s.get('watts') is not None:
             intel.append(f"{s['watts']:.1f} W")
+        if 'turbo_enabled' in s:
+            intel.append(core.turbo_label(s['turbo_enabled']))
         self.intel_label.set_text(' · '.join(intel))
         # Only the recording receives desktop power metadata. Leave helper data intact.
         power=self.power.snapshot() if self.power and s['active'] else {}
@@ -1276,11 +1304,12 @@ class DragonBreath(Adw.Application):
         elif finish=='hide':
             self.minimize()
         elif self.tray_auth:
-            authorized,stop,started,awake=self.tray_auth
+            authorized,stop,disable,started,awake=self.tray_auth
             self.tray_auth=None
             elapsed=core.clock()-started
             slept=elapsed-(time.monotonic()-awake)
             if (elapsed<90 and slept<0.5 and reply=='read' and p is authorized and self.control and self.allow_stop==stop
+                    and self.disable_turbo==disable
                     and self.quiet_options()==(False,True) and not s['active']):
                 self.preset('Quiet')
                 self.command('apply')

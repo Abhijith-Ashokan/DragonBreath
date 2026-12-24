@@ -62,5 +62,19 @@ class Sim(Dummy):
         self.rpm(0xcc,5850 if boost else speed*57)
         self.rpm(0xca,5680 if boost else self.mem[0x8a]*55)
         return super().get(a,n)
+
+class SimTurbo:
+    allowed = True
+
+    def enabled(self):
+        return self.allowed
+
+    def set_enabled(self, enabled):
+        self.allowed = enabled
+
+    def boot_id(self):
+        return 'simulation'
+
+
 if __name__=='__main__':
-    core.serve(core.Controller(Sim()),True)
+    core.serve(core.Controller(Sim(), turbo=SimTurbo()),True)

@@ -20,6 +20,9 @@ except ImportError:
 @unittest.skipUnless(Gio, 'Needs PyGObject')
 class PowerStatusTests(unittest.TestCase):
     def setUp(self):
+        freq = patch('power_status.cpu_frequency_mhz', return_value=1800)
+        freq.start()
+        self.addCleanup(freq.stop)
         with patch.object(Gio.DBusProxy, 'new_for_bus') as watch:
             self.status = PowerStatus()
         self.watch = watch
@@ -46,7 +49,7 @@ class PowerStatusTests(unittest.TestCase):
                                          (False, 'AC', 'performance')]:
             self.services[UPOWER].get_cached_property.return_value = GLib.Variant('b', battery)
             self.services[PROFILES].get_cached_property.return_value = GLib.Variant('s', profile)
-            self.assertEqual(self.status.snapshot(), dict(power_source=source, power_profile=profile))
+            self.assertEqual(self.status.snapshot(), dict(power_source=source, power_profile=profile, cpu_freq_mhz=1800))
         self.services[UPOWER].get_cached_property.assert_called_with('OnBattery')
         self.services[PROFILES].get_cached_property.assert_called_with('ActiveProfile')
         for proxy in self.services.values():
@@ -58,22 +61,39 @@ class PowerStatusTests(unittest.TestCase):
         self.services[PROFILES].get_cached_property.return_value = GLib.Variant('s','performance')
         self.assertEqual(self.status.snapshot()['power_profile'], 'performance')
         self.services[PROFILES].get_name_owner.return_value = None
-        self.assertEqual(self.status.snapshot(), dict(power_source=None, power_profile='balanced'))
+        self.assertEqual(self.status.snapshot(), dict(power_source=None, power_profile='balanced', cpu_freq_mhz=1800))
         self.services[LEGACY].get_connection.return_value.is_closed.return_value = True
         self.assertIsNone(self.status.snapshot()['power_profile'])
 
     def test_bad_values_are_never_inferred(self):
         self.services[UPOWER].get_cached_property.return_value = GLib.Variant('s','false')
         self.services[PROFILES].get_cached_property.return_value = GLib.Variant('s','=1+2')
-        self.assertEqual(self.status.snapshot(), dict(power_source=None, power_profile=None))
+        self.assertEqual(self.status.snapshot(), dict(power_source=None, power_profile=None, cpu_freq_mhz=1800))
         self.services[UPOWER].get_cached_property.return_value = GLib.Variant('b', False)
-        self.assertEqual(self.status.snapshot(), dict(power_source='AC', power_profile=None))
+        self.assertEqual(self.status.snapshot(), dict(power_source='AC', power_profile=None, cpu_freq_mhz=1800))
 
     def test_no_system_bus(self):
         with patch.object(Gio.DBusProxy, 'new_for_bus_finish', side_effect=GLib.Error('offline')):
             for name in self.services:
                 self.status._ready(None, Mock(), name)
-        self.assertEqual(self.status.snapshot(), dict(power_source=None, power_profile=None))
+        self.assertEqual(self.status.snapshot(), dict(power_source=None, power_profile=None, cpu_freq_mhz=1800))
+
+
+@unittest.skipUnless(Gio, 'Needs PyGObject')
+class FrequencyTests(unittest.TestCase):
+    def test_highest_readable_policy_and_missing_values(self):
+        from pathlib import Path
+        from power_status import cpu_frequency_mhz
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIsNone(cpu_frequency_mhz(root))
+            for i,khz in enumerate(('0','bad','-1','14000000','799000','2189999')):
+                folder = root/f'policy{i}'
+                folder.mkdir()
+                (folder/'scaling_cur_freq').write_text(khz)
+                if i < 4:
+                    self.assertIsNone(cpu_frequency_mhz(root))
+            self.assertEqual(cpu_frequency_mhz(root),2190)
 
 
 class PowerExportTests(unittest.TestCase):
@@ -88,18 +108,30 @@ class PowerExportTests(unittest.TestCase):
     def test_mid_run_change_across_blocks_and_reload(self):
         for i in range(574):
             reading = sample([LOW, LOW], power_source='Battery' if i < 255 else 'AC',
-                             power_profile='power-saver' if i < 300 else 'balanced')
+                             power_profile='power-saver' if i < 300 else 'balanced',
+                             turbo_enabled=i < 270, cpu_freq_mhz=2000+i)
             self.history.update(reading, 'Quiet · Fan stop')
         live = self.rows(self.history.current)
         self.history.finish()
         run = RunHistory(self.tmp.name).completed[0]
         self.assertEqual(live, self.rows(run))
         self.assertEqual(len(live), 574)
-        self.assertEqual(list(live[0])[-2:], ['power_source','power_profile'])
+        self.assertEqual([r['turbo_enabled'] for r in live], ['1']*270 + ['0']*304)
+        self.assertEqual(live[-1]['cpu_freq_mhz'],'2573')
+        self.assertEqual(list(live[0])[-4:], ['power_source','power_profile','turbo_enabled','cpu_freq_mhz'])
         self.assertEqual([r['power_source'] for r in live], ['Battery']*255 + ['AC']*319)
         self.assertEqual([r['power_profile'] for r in live], ['power-saver']*300 + ['balanced']*274)
         self.assertTrue(all(r['profile']=='Quiet · Fan stop' and None not in r for r in live))
         self.assertIn('balanced', run.trace_text())
+
+    def test_turbo_and_frequency_round_trip_and_missing_fields(self):
+        for enabled,mhz in [(True,3700),(False,2189),(None,None),('unknown',-1)]:
+            self.history.update(sample([LOW,LOW], turbo_enabled=enabled, cpu_freq_mhz=mhz), 'Quiet')
+        self.history.finish()
+        run = RunHistory(self.tmp.name).completed[0]
+        self.assertEqual([(r['turbo_enabled'],r['cpu_freq_mhz']) for r in self.rows(run)],
+                         [('1','3700'),('0','2189'),('',''),('','')])
+        self.assertIn('2189',run.trace_text())
 
     def test_short_run_with_missing_fields_and_start(self):
         self.history.update(sample([0,0], power_source='Battery'), 'Quiet')

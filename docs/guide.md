@@ -33,6 +33,18 @@ Calibration clears previous trial approval. Fixed profiles need a new **Test 30 
 - From an applied fixed profile such as Steady or Performance, click **Quiet** and confirm the switch. DragonBreath first restores Automatic and verifies the original tables, then starts a new Quiet run. It checks the usual start conditions again, including CPU below 70 °C and GPU below 65 °C. If those checks fail it does not apply Quiet.
 - During a trial, calibration or boost, end that operation before applying Quiet. Use **Restore original** before changing the fan-stop checkbox on an applied Quiet profile.
 
+### Intel Turbo Boost
+
+**Disable Turbo Boost** starts checked each time you open a new instance. It applies to Quiet with and without fan stop, including a Quiet trial or a confirmed switch from the tray. Simply selecting a preset, connecting, monitoring or starting at login leaves CPU settings alone. The demo simulates the switch in memory.
+
+The setting affects every application. It can reduce short power spikes during browsing and slow CPU-intensive work. To keep normal boost behaviour, uncheck the box before applying Quiet. The choice lasts for the current app session. Steady, Performance, custom curves, calibration and Cooler Boost leave the CPU setting alone. The Ubuntu power profile stays under desktop control.
+
+The helper reads [Linux intel_pstate](https://docs.kernel.org/admin-guide/pm/intel_pstate.html) at `/sys/devices/system/cpu/intel_pstate/no_turbo`. If it reads 0, the helper records the boot ID before writing 1, then verifies the result. A starting value of 1 needs no write. If the switch cannot be read or changed, check the message and verify restoration. You can uncheck **Disable Turbo Boost** and apply Quiet again once Automatic is restored.
+
+**×** with a working tray keeps an applied Quiet run and its CPU setting active. **Restore original**, a completed trial, normal quit and the pre-sleep safeguard request restoration. The helper verifies Automatic cooling first. It permits Turbo again only for a change it recorded in the same boot. If another tool allows Turbo during Quiet, DragonBreath reports the change, keeps fan control active and relinquishes the switch. Avoid overlapping power scripts. A forced termination can interrupt restoration. See [Recovery](#recovery).
+
+To check a first run, wait for any temporary Turbo experiment to finish. Read `cat /sys/devices/system/cpu/intel_pstate/no_turbo` before applying Quiet, during the run and after **Restore original**. Expect 0 → 1 → 0 if Turbo was allowed, or 1 throughout if it was already off. Repeat on AC and battery with the same desktop profile and comparable workloads.
+
 ### Brief temperature spikes
 
 Both Quiet variants keep the original temperature breakpoints and GPU curve. The embedded controller (EC) can speed up the fan as soon as the CPU exceeds 50 °C. DragonBreath changes the extra minimum it requests. Even with a 31% minimum, a short spike can still produce about 2,400 RPM.
@@ -156,7 +168,7 @@ During a trial or applied session the cards show **Run min–max** for each chip
 
 ### Power source and desktop profile
 
-From v0.4.13, the last two CSV columns record the desktop power state for each sample of an applied profile, trial or Cooler Boost run. Existing columns retain their order.
+Each sample records the desktop power state from v0.4.13 onward. In v0.4.14 the CSV also records CPU boost permission and reported frequency. Existing columns retain their order.
 
 | CSV field | What it records |
 | --- | --- |
@@ -164,10 +176,12 @@ From v0.4.13, the last two CSV columns record the desktop power state for each s
 | `package_w` | CPU package power in watts when available |
 | `power_source` | `Battery` or `AC` from [UPower OnBattery](https://upower.freedesktop.org/docs/UPower.html) |
 | `power_profile` | `power-saver`, `balanced` or `performance` from [ActiveProfile](https://upower.pages.freedesktop.org/power-profiles-daemon/gdbus-org.freedesktop.UPower.PowerProfiles.html) |
+| `turbo_enabled` | 1 when Turbo is allowed, 0 when disabled, blank if unknown. This is the inverse of `no_turbo`. Permission alone does not establish that the CPU boosted. |
+| `cpu_freq_mhz` | Highest current [CPUFreq](https://docs.kernel.org/admin-guide/pm/cpufreq.html) policy reading from `scaling_cur_freq`, rounded to MHz. A sample can miss brief peaks. |
 
 **Run history** shows the latest available sample for each session. **Sensor history** and **Fan events** show the power context at the corresponding sample. To check changes, record a run, note the time of a charger or desktop profile change and compare the rows before and after that time. Use `elapsed_ms` to measure durations. A profile can stay the same when you plug in or unplug.
 
-The GUI reads cached system D-Bus properties and supports the older `net.hadess.PowerProfiles` interface. Changes can appear a sample or more after a physical event. These readings describe what the desktop reported. They do not measure charging current, battery drain or CPU frequency limits. Missing or unsupported readings are blank in CSV, including during service startup, for older recordings and in the simulator. The app never fills previous samples from current settings. It does not change power profiles or use these fields for fan decisions.
+The GUI reads cached system D-Bus properties and supports the older `net.hadess.PowerProfiles` interface. Changes can appear a sample or more after a physical event. These readings describe what the desktop reported. They do not measure charging current, battery drain or CPU frequency limits. Missing or unsupported readings are blank in CSV, including during service startup, for older recordings and for desktop power and frequency in the simulator. The demo reports simulated Turbo permission. The app never fills previous samples from current settings. It does not change power profiles or use these fields for fan decisions.
 
 ### Reading a fan event
 
@@ -188,7 +202,7 @@ For example, periods of 78, 257 and 257 give a raw 6,128 RPM and a checked 1,859
 
 **EC%** is an experimental reading of CPU register `0x71` or GPU register `0x89` before the current poll's Quiet adjustment. Both addresses are read-only in DragonBreath. Values above 100 are omitted. **Min%** is the Quiet minimum after that adjustment. A difference on the same row can reflect sample order. Compare adjacent rows. Verify how EC% tracks the curve and measured RPM on this firmware before drawing conclusions.
 
-**W** is optional average CPU package power over the preceding 0.8–3 seconds, rounded to 0.1 W. The helper reads Linux Intel RAPL package 0 if available. Missing or invalid counters, the first reading and long gaps leave it blank. DragonBreath never writes power settings. Neither these diagnostics nor Intel temperature changes the fan policy.
+**W** is optional average CPU package power over the preceding 0.8–3 seconds, rounded to 0.1 W. The helper reads Linux Intel RAPL package 0 if available. Missing or invalid counters, the first reading and long gaps leave it blank. The RAPL counters are read-only. These diagnostics and the Intel temperature do not change the fan policy.
 
 ## Recovery
 
@@ -197,6 +211,8 @@ If **Restore original** fails, quit DragonBreath and run
 ```bash
 sudo gl63-fans-restore
 ```
+
+If interrupted during Quiet, keep the same package installed until you have verified both fan and Turbo restoration. A new boot invalidates the saved Turbo change.
 
 This checks the root-owned recovery record in `/var/lib/gl63-fans/restore.json`. It only attempts to reverse a recorded DragonBreath change. It cannot reset arbitrary third-party changes. If no record exists, no EC changes are made. An unexpected table stops recovery to avoid overwriting unknown values. If the helper reports a lock, quit the other session first. If restoration fails, stop heavy workloads. If cooling is inadequate, use the physical Cooler Boost button if it works, then shut down and seek hardware support. Avoid guessing EC values. Keep the recovery record and package until resolved.
 

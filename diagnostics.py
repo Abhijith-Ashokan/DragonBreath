@@ -7,11 +7,11 @@ import json
 import zlib
 from typing import NamedTuple
 
-from controller import agree, fan_rpm
+from controller import agree, fan_rpm, turbo_label
 
 POWER_SOURCES = ('AC', 'Battery')
 POWER_PROFILES = ('power-saver', 'balanced', 'performance')
-POWER_COLUMNS = ['power_source', 'power_profile']
+POWER_COLUMNS = ['power_source', 'power_profile', 'turbo_enabled', 'cpu_freq_mhz']
 
 WINDOW = 5
 MAX_EVENTS = 12
@@ -49,6 +49,8 @@ class Row(NamedTuple):
     # Defaults also decode pre-0.4.13 JSON history and compressed 13-field rows.
     power_source: str | None = None
     power_profile: str | None = None
+    turbo_enabled: bool | None = None
+    cpu_freq_mhz: int | None = None
 
     def validate(self, samples, seconds):
         def integer(v, limit):
@@ -66,6 +68,8 @@ class Row(NamedTuple):
                         for p in (self.cpu_periods, self.gpu_periods))
                 and self.power_source in (*POWER_SOURCES, None)
                 and self.power_profile in (*POWER_PROFILES, None)
+                and (self.turbo_enabled is None or type(self.turbo_enabled) is bool)
+                and (self.cpu_freq_mhz is None or (integer(self.cpu_freq_mhz, 10000) and self.cpu_freq_mhz > 0))
                 and self.request in (*REQUESTS, None)
                 and type(self.events) is list and len(self.events) <= len(EVENTS)
                 and all(tag in EVENTS for tag in self.events)):
@@ -78,10 +82,13 @@ class Row(NamedTuple):
         for periods in (self.cpu_periods, self.gpu_periods):
             values.extend([fan_rpm(periods[0]), *checked(periods), *periods,
                            *([None]*(3-len(periods)))])
-        return values + [self.power_source, self.power_profile]
+        allowed = None if self.turbo_enabled is None else int(self.turbo_enabled)
+        return values + [self.power_source, self.power_profile, allowed, self.cpu_freq_mhz]
 
     def power_text(self):
-        return ' · '.join(v for v in (self.power_source, self.power_profile) if v)
+        turbo = turbo_label(self.turbo_enabled) if self.turbo_enabled is not None else None
+        freq = f'{self.cpu_freq_mhz:,} MHz' if self.cpu_freq_mhz else None
+        return ' · '.join(v for v in (self.power_source, self.power_profile, turbo, freq) if v)
 
 
 def display(value):
@@ -128,12 +135,16 @@ class Diagnostics:
     def observe(self, sample, number, ms):
         source = sample.get('power_source')
         profile = sample.get('power_profile')
+        turbo = sample.get('turbo_enabled')
+        freq = sample.get('cpu_freq_mhz')
         row = Row(number, ms, sample['cpu'], sample.get('intel'), sample['gpu'],
                   sample.get('watts'), sample.get('quiet_floor'), sample.get('cpu_pct'),
                   sample.get('gpu_pct'), sample['cpu_periods'], sample['gpu_periods'],
                   sample.get('quiet_start'), [],
                   source if source in POWER_SOURCES else None,
-                  profile if profile in POWER_PROFILES else None)
+                  profile if profile in POWER_PROFILES else None,
+                  turbo if type(turbo) is bool else None,
+                  freq if type(freq) is int and 0 < freq <= 10000 else None)
         prev = self.recent[-1] if self.recent else None
         if prev is None or not 0 <= ms-prev.ms <= 3000:
             prev = None
@@ -217,14 +228,15 @@ class Diagnostics:
                 f'Possible firmware starts during Quiet fan stop   {self.possible}')
 
     def table(self):
-        lines = ['     s   CPU Intel CPU raw Checked EC% Min%      W   GPU GPU raw Checked EC%   Source    Power profile']
+        lines = ['     s   CPU Intel CPU raw Checked EC% Min%      W   GPU GPU raw Checked EC%   Source    Power profile    Turbo    MHz']
         for r in reversed(self.recent):
             values = [r.ms//1000,r.cpu,r.intel,fan_rpm(r.cpu_periods[0]),
                       checked(r.cpu_periods)[0],r.cpu_pct,r.minimum,r.watts,r.gpu,
                       fan_rpm(r.gpu_periods[0]),checked(r.gpu_periods)[0],r.gpu_pct]
             lines.append(' '.join(display(v).rjust(w) for v,w in zip(
                 values,(6,5,5,7,7,3,4,6,5,7,7,3))) +
-                         f'   {display(r.power_source):<9} {display(r.power_profile)}')
+                         f'   {display(r.power_source):<9} {display(r.power_profile):<15} '
+                         f'{display(None if r.turbo_enabled is None else int(r.turbo_enabled)):>5} {display(r.cpu_freq_mhz):>6}')
         return '\n'.join(lines)
 
 
@@ -316,7 +328,7 @@ def write_csv(stream, snapshot):
         writer.writerow(columns+['elapsed_s','ec_cpu_c','intel_c','cpu_raw_rpm',
                                  'ec_gpu_c','gpu_raw_rpm','quiet_min_pct'] + POWER_COLUMNS)
         for row in rows:
-            writer.writerow(prefix+row+[None, None])
+            writer.writerow(prefix+row+[None]*len(POWER_COLUMNS))
 
 
 def csv_text(run):

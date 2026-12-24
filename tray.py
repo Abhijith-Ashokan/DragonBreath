@@ -1,4 +1,5 @@
 """Minimal StatusNotifierItem with a DBusMenu for Ubuntu's AppIndicator extension."""
+from controller import turbo_label
 from gi.repository import Gio, GLib
 
 WATCH = 'org.kde.StatusNotifierWatcher'
@@ -70,6 +71,8 @@ class Tray:
         else:
             labels = tuple(f"{name}   ·   {sample[temp]} °C   ·   {sample[rpm]:,} RPM"
                            for name, temp, rpm in (('CPU','cpu','cr'),('GPU','gpu','gr')))
+            if 'turbo_enabled' in sample:
+                labels = (labels[0]+'   ·   '+turbo_label(sample['turbo_enabled']), labels[1])
             labels += ('Mode   ·   '+mode,)
         changed = [(3+i, {'label':V('s', text)}) for i,text in enumerate(labels)
                    if self.labels[i] != text]

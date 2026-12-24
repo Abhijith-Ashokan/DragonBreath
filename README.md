@@ -2,20 +2,28 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.13 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.14 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.13
+## New in v0.4.14
+
+**Quiet now disables Intel Turbo Boost by default** for both fan-stop and continuous runs, including optional trials. This limits CPU boost across all apps and can slow demanding work. Uncheck **Disable Turbo Boost** before starting Quiet to keep your usual CPU settings. The choice lasts until you quit.
+
+The dashboard and tray show the observed Turbo setting. Closing to the tray keeps an applied Quiet run active. **Restore original** ends it and restores the previous Turbo setting after verifying Automatic fan control. If Turbo was already off, DragonBreath leaves it off. [Quiet settings and recovery](docs/guide.md#intel-turbo-boost)
+
+CSV exports add `turbo_enabled` and `cpu_freq_mhz`. Fan curves, cooling timers and the Ubuntu power profile are unchanged. The integrated switch has simulator coverage and still needs verification on a live GL63.
+
+## Power recording in v0.4.13
 
 **Export CSV** adds `power_source` and `power_profile` to each sample. You can now distinguish an unplugged Quiet run on Power Saver from a plugged-in Quiet run on Balanced, even when you change settings mid-run. The existing `profile` column still identifies the DragonBreath fan profile.
 
 **Run history** shows the most recent power readings. Expand **Sensor history** or **Fan events** for the values at a particular time. Missing values and data from earlier versions stay blank in CSV. [Power recording details](docs/guide.md#power-source-and-desktop-profile)
 
-Power monitoring is read-only. This update leaves the controller, fan curves and desktop power settings unchanged.
+Desktop power monitoring remains read-only.
 
 ## Tray and launcher in v0.4.12
 
@@ -23,7 +31,7 @@ Power monitoring is read-only. This update leaves the controller, fan curves and
 - **Start in tray at login** starts disconnected without an authentication prompt. The dashboard opens if the tray fails to register within ten seconds. Open the upgraded app once to migrate an existing, unmodified login entry.
 - **☰ → Dragon Center button…** copies the launcher command and opens GNOME Keyboard settings when you choose the setup action. Assign the button there if GNOME detects it. [Shortcut setup and fallback](docs/guide.md#dragon-center-button).
 
-The fan curves, CPU power settings and controller helper are unchanged.
+The tray uses the same controller and confirmation checks as the dashboard.
 
 ## Quiet and diagnostics in v0.4.11
 
@@ -121,7 +129,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.13_all.deb
+sudo apt install ./gl63-fans_0.4.14_all.deb
 dragonbreath --demo
 ```
 

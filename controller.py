@@ -558,8 +558,43 @@ def agree(first, second):
     return min(first, second) > 0 and abs(first-second) <= max(first, second)*0.05
 
 
+def turbo_label(enabled):
+    return 'Turbo unknown' if enabled is None else ('Turbo allowed' if enabled else 'Turbo off')
+
+
+class IntelTurbo:
+    """Only the fixed intel_pstate switch. True means boost is permitted."""
+    path = Path('/sys/devices/system/cpu/intel_pstate/no_turbo')
+    boot = Path('/proc/sys/kernel/random/boot_id')
+
+    def enabled(self):
+        try:
+            return {'0': True, '1': False}.get(self.path.read_text(encoding='ascii').strip())
+        except (OSError, UnicodeError):
+            return None
+
+    def boot_id(self):
+        try:
+            value = self.boot.read_text(encoding='ascii').strip()
+        except (OSError, UnicodeError):
+            value = ''
+        check(bool(value), 'Cannot identify this boot for Turbo recovery.')
+        return value
+
+    def set_enabled(self, enabled):
+        value = '0\n' if enabled else '1\n'
+        try:
+            size = self.path.write_text(value, encoding='ascii')
+        except OSError as error:
+            raise ValueError('Intel Turbo Boost write failed. Check no_turbo permissions.') from error
+        check(size == len(value) and self.enabled() is enabled, 'Intel Turbo Boost readback failed.')
+
+
 class Controller:
-    def __init__(self,io,now=clock, power=None):
+    def __init__(self,io,now=clock, power=None, turbo=None):
+        self.turbo = turbo
+        self.turbo_boot = None
+        self.turbo_requested = False
         self.power=power
         self.io=io
         self.now=now
@@ -626,6 +661,26 @@ class Controller:
             for i,v in enumerate(vals):
                 self.setbyte(base+i,v)
 
+    def save_profile(self, **record):
+        # Every Quiet transition replaces the whole journal. Carry ownership
+        # forward only if we found Turbo allowed before disabling it.
+        if self.turbo_boot:
+            record['restore_turbo_boot'] = self.turbo_boot
+        self.io.save(record)
+
+    def restore_turbo(self, data):
+        if 'restore_turbo_boot' not in data:
+            return
+        boot = data['restore_turbo_boot']
+        check(data.get('kind') in ('test', 'apply') and data.get('policy') in ('quiet','quiet-stop')
+              and type(boot) is str and boot and self.turbo is not None,
+              'Invalid or unsupported Turbo recovery record.')
+        if boot == self.turbo.boot_id():
+            enabled = self.turbo.enabled()
+            check(enabled is not None, 'Cannot verify Intel Turbo Boost. Retry recovery.')
+            if not enabled:
+                self.turbo.set_enabled(True)
+
     def restore(self):
         data=self.io.saved()
         self.active=self.quiet=None
@@ -666,7 +721,12 @@ class Controller:
             self.program((CPU,GPU))
             check(self.tables()==(CPU,GPU) and self.val(MODE)==AUTO,'Restore verification failed.')
         self.io.verify_gate()
+        # Only allow boost again after the original fan settings are verified.
+        # A failed restore keeps the record for gl63-fans-restore.
+        self.restore_turbo(data)
         self.io.save(None)
+        self.turbo_boot = None
+        self.turbo_requested = False
         self.changed=self.pending=False
         self.notice='Original settings restored and verified.'
 
@@ -681,6 +741,10 @@ class Controller:
         action=cmd['op']
         policy=cmd.get('policy','fixed')
         check(policy in ('quiet','quiet-stop','fixed'),'Unknown profile policy.')
+        disable = cmd.get('disable_turbo', False)
+        check(type(disable) is bool and ('disable_turbo' not in cmd or
+              (action in ('apply','test') and policy in ('quiet','quiet-stop'))),
+              'Only built-in Quiet can request Intel Turbo Boost control.')
         if action=='calibrate':
             check(set(cmd)=={'op'},'Calibration uses the built-in sequence only.')
             check(s['cpu']<45 and s['gpu']<45,'Calibration requires both chips below 45 °C.')
@@ -714,14 +778,23 @@ class Controller:
             effective=(CPU,GPU)
         elif quiet:
             effective=(quiet_curve(quiet.update(s['cpu'],self.now())),GPU)
+        self.turbo_boot = None
+        if disable:
+            enabled = self.turbo.enabled() if self.turbo else None
+            check(enabled is not None, 'Intel Turbo Boost unavailable. Uncheck Disable Turbo Boost to use Quiet.')
+            if enabled:
+                self.turbo_boot = self.turbo.boot_id()
         self.calibration=None
         if action=='calibrate':
             self.io.save(dict(kind=action,speed=CAL_STEPS[0]))
         else:
-            self.io.save(dict(kind=action,cpu=effective[0],gpu=effective[1],policy=policy))
+            self.save_profile(kind=action,cpu=effective[0],gpu=effective[1],policy=policy)
         self.changed=True
         self.pending=True
         try:
+            if self.turbo_boot:
+                self.turbo.set_enabled(False)
+            self.turbo_requested = disable
             if action=='boost':
                 self.setbyte(BOOST,self.val(BOOST)|128)
             else:
@@ -757,7 +830,7 @@ class Controller:
               'Controller settings changed during Quiet.')
         # Persist both sides before changing the first byte. A loss of power
         # can leave either value at any modified step, including during restore.
-        self.io.save(dict(kind=self.active,previous_cpu=old,cpu=target,gpu=GPU,policy=self.policy))
+        self.save_profile(kind=self.active,previous_cpu=old,cpu=target,gpu=GPU,policy=self.policy)
         if self.policy=='quiet-stop' and old[0]==0:
             readings=self.readings()
             check(not temperature_fault(readings) and self.now()-now<=3,
@@ -924,6 +997,16 @@ class Controller:
         if self.quiet:
             s.update(quiet_floor=self.quiet.floor,quiet_reason=self.quiet.reason)
         s['warning']=heat_warning(s) if self.active and not temperature_fault(s) else ''
+        if self.turbo:
+            s['turbo_enabled'] = self.turbo.enabled()
+            if self.quiet and self.turbo_requested and s['turbo_enabled'] is not False:
+                # Never fight a power manager or drop cooling over a power setting.
+                if self.turbo_boot and s['turbo_enabled'] is True:
+                    record = dict(self.io.saved())
+                    record.pop('restore_turbo_boot', None)
+                    self.io.save(record)
+                    self.turbo_boot = None
+                s['warning'] = s['warning'] or 'Turbo Boost changed or unavailable. Quiet fan control is still active.'
         s.update(active=self.active or '',remaining=max(0,math.ceil(limit-elapsed)) if limit and self.active else 0,
                  pending=self.pending,notice=self.notice,approved=self.approved,approved_policy=self.approved_policy,
                  original=self.tables()==(CPU,GPU) if not self.active else False)
@@ -999,7 +1082,7 @@ def main(arg):
             os.close(0)
     for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):
         signal.signal(sig,stop)
-    c=Controller(Hardware(), power=PackagePower() if arg != 'restore' else None)
+    c=Controller(Hardware(), power=PackagePower() if arg != 'restore' else None, turbo=IntelTurbo())
     if arg=='restore':
         c.restore()
         print(c.notice)

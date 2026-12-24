@@ -50,7 +50,7 @@ def main():
         process = app.proc
         try:
             wait(lambda: app.sample and app.sample['active'] == 'apply')
-            assert not app.sample['approved']
+            assert not app.sample['approved'] and app.sample['turbo_enabled'] is False
             app.tray.set_quiet.assert_called_with(True, True)
             app.win.set_visible.assert_called_with(False)
             assert app.runs.current.profile == 'Quiet · Fan stop'
@@ -60,6 +60,7 @@ def main():
                 app.toggle_quiet(True)
                 confirm.call_args.args[3]()
             wait(lambda: app.sample['original'])
+            assert app.sample['turbo_enabled'] is True
             app.tray.set_quiet.assert_called_with(False, True)
             app.preset('Steady')
             app.command('test')
@@ -81,17 +82,20 @@ def main():
                 confirm.call_args.args[3]()
             wait(lambda: app.sample.get('quiet_floor') == 0)
             assert app.runs.current.profile == 'Quiet · Fan stop'
-            assert app.sample['active'] == 'apply'
+            assert app.sample['active'] == 'apply' and app.sample['turbo_enabled'] is False
             app.tray.update.assert_called_with(app.sample, 'Applied · Quiet · Fan stop')
             app.prepare_sleep()
             wait(lambda: not app.control)
             assert app.sample['original'] and app.sample['mode'] == gui.core.AUTO
+            assert app.sample['turbo_enabled'] is True
             assert not app.sample['active'] and app.sample['monitor_ready']
             app.tray.update.assert_called_with(app.sample, 'Automatic')
             assert app.runs.current is None
             runs = gui.RunHistory(state).completed
             assert [r.kind for r in runs] == ['apply', 'apply', 'test', 'apply']
             exported = list(csv.DictReader(io.StringIO(csv_text(runs[1]))))
+            assert all(row['turbo_enabled']=='1' for row in exported)
+            assert all(row['turbo_enabled']=='0' for row in csv.DictReader(io.StringIO(csv_text(runs[0]))))
             assert exported[0]['power_source'] == 'Battery' and exported[0]['power_profile'] == 'power-saver'
             assert exported[-1]['power_source'] == 'AC' and exported[-1]['power_profile'] == 'balanced'
             assert all(row[2] == 42 for row in runs[1].trace)
