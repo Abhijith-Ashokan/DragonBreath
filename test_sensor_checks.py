@@ -226,3 +226,52 @@ class SensorChecks(unittest.TestCase):
         self.assertEqual(result['cpu_periods'], [OK,OK])
         self.assertEqual(result['active'], 'apply')
         self.assertEqual(self.ec.reads.count(0xcc),3)
+
+    def test_idle_gpu_can_coast_to_zero(self):
+        self.running()
+        for rpm in (1859, 800, 399, 300, 75, 0):
+            self.ec.rpm(0xca, rpm)
+            state = self.poll()
+            self.assertEqual(state['active'], 'apply', state['notice'])
+            self.assertEqual(checked(state['gpu_periods']), (state['gr'], 'matched'))
+        self.assertFalse(self.ec.log)
+
+    def test_cpu_coasts_after_quiet_releases_floor(self):
+        self.running()
+        self.ec.mem[0x68] = 38
+        for _ in range(70):
+            if self.poll()['quiet_floor'] == 0:
+                break
+        self.assertEqual(self.c.quiet.floor, 0)
+        self.ec.log.clear()
+        for rpm in (1500, 900, 300, 100, 0):
+            self.ec.rpm(0xcc, rpm)
+            state = self.poll()
+            self.assertEqual(state['active'], 'apply', state['notice'])
+            self.assertEqual(state['quiet_floor'], 0)
+        self.assertFalse(self.ec.log)
+
+    def test_coasting_rpm_is_insufficient_for_confirmed_quiet_rotation(self):
+        for policy in ('quiet-stop', 'quiet'):
+            self.running(policy)
+            self.ec.rpm(0xcc, 300)
+            result = self.poll()
+            self.restored(result)
+            self.assertIn('unexpected CPU speed 300 RPM', result['notice'])
+
+    def test_low_speed_on_required_gpu_never_resets_watchdog(self):
+        self.running()
+        self.ec.mem[0x80] = 60
+        self.ec.rpm(0xca, 300)
+        for _ in range(7):
+            self.assertEqual(self.poll()['active'], 'apply')
+        result = self.poll()
+        self.restored(result)
+        self.assertIn('Expected fan speed missing', result['notice'])
+
+    def test_coasting_needs_two_readings_on_same_side_of_cutoff(self):
+        self.assertEqual(checked([1593,1593]), (300, 'matched'))
+        self.assertEqual(checked([0,1593]), (None, 'disputed'))
+        self.assertEqual(checked([1196,1195]), (None, 'disputed'))
+        self.assertEqual(checked([1196,1195,1195]), (400,'replaced'))
+        self.assertEqual(checked([39,39]), (None,'disputed'))

@@ -573,7 +573,7 @@ def checked(periods):
     """Choose one measured RPM from an agreeing pair. Never average a stall."""
     speeds = [fan_rpm(t) for t in periods]
     for i, first in enumerate(speeds):
-        if first != 0 and not 400 <= first <= 12000:
+        if first > 12000:
             continue
         if any(same_band(first, other) for other in speeds[i+1:]):
             return first, 'matched' if i == 0 else 'replaced'
