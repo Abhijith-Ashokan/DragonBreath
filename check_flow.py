@@ -12,7 +12,9 @@ class App:
     def __init__(self,**kw): pass
 adw=MagicMock()
 adw.Application=App
-with patch.object(gi,'require_foreign'),patch.object(gi,'require_version'),patch.object(repo,'Adw',adw,create=True),patch.object(repo,'Gtk',MagicMock(),create=True),patch.object(repo,'Gdk',MagicMock(),create=True):
+with patch.object(gi,'require_foreign'), patch.object(gi,'require_version'), \
+     patch.object(repo,'Adw',adw,create=True), patch.object(repo,'Gtk',MagicMock(),create=True), \
+     patch.object(repo,'Gdk',MagicMock(),create=True), patch.object(repo,'Pango',MagicMock(),create=True):
     import dragonbreath as g
 a=g.DragonBreath(True)
 a.do_activate()
