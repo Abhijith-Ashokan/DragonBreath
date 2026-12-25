@@ -73,7 +73,7 @@ def trace(c, pts, floor, hue, top):
     c.fill()
 
 
-def draw_curve(c,w,h,speeds,temps,gpu,dark,focus=None):
+def draw_curve(c,w,h,speeds,temps,gpu,dark,focus=None,*,running=None):
     if w<20 or h<=TOP+FOOT:
         return
     hue,ink=colors(gpu,dark)
@@ -89,6 +89,18 @@ def draw_curve(c,w,h,speeds,temps,gpu,dark,focus=None):
     for previous, point in zip(pts, pts[1:]):
         steps.extend(((point[0], previous[1]), point))
     trace(c, steps, h-FOOT, hue, TOP)
+    # This is a reference in the first temperature band, never a drag target.
+    if running is not None and not gpu and speeds[0] != running:
+        x,y = point_xy(w,h,0,running)
+        c.save()
+        c.set_source_rgba(*hue,.95)
+        c.set_line_width(1.6)
+        c.set_dash([4,3])
+        c.move_to(8,y)
+        c.line_to(2*x-8,y)
+        c.stroke()
+        caption(c,x,y-12 if speeds[0] < running else y+12,f'{running}% running',11,True)
+        c.restore()
     for i,(x,y) in enumerate(pts):
         active=i==focus
         c.set_source_rgba(*hue,.20 if active else .10)
@@ -101,7 +113,10 @@ def draw_curve(c,w,h,speeds,temps,gpu,dark,focus=None):
         c.arc(x,y,2.4,0,2*math.pi)
         c.fill()
         c.set_source_rgb(*(hue if active else ink))
-        caption(c,x,y-15,f'{speeds[i]}%',12,True)
+        text=f'{speeds[i]}%'
+        if not i and not gpu and running == speeds[0]:
+            text+=' running'
+        caption(c,x,y-15,text,12,True)
         c.set_source_rgba(*ink,.92 if active else .72)
         # Cairo's simple text API does not fall back for missing math glyphs.
         temp=f'Up to {temps[0]}' if not i else f'> {temps[i-1]}'

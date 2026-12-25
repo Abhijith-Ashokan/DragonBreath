@@ -194,7 +194,7 @@ class DragonBreath(Adw.Application):
         self.description.set_hexpand(True)
         self.precise=Gtk.ToggleButton(label='Fine tune',valign=Gtk.Align.CENTER)
         self.precise.connect('toggled',self.show_scales)
-        self.plot=Gtk.DrawingArea(content_height=176,hexpand=True,focusable=True)
+        self.plot=Gtk.DrawingArea(content_height=176,hexpand=True,vexpand=True,focusable=True)
         self.plot.set_tooltip_text('Drag a point vertically. Use left and right to select a point, up and down to edit.')
         drag=Gtk.GestureDrag.new()
         drag.set_button(1)
@@ -436,7 +436,7 @@ class DragonBreath(Adw.Application):
     def fill_runs(self):
         note=('Simulated data · This session only' if self.demo else 'Last 50 runs · Saved on this computer')
         self.run_note.set_text(self.runs.error or note+' · Sampled minimum and maximum, including stops')
-        listing=box(True,8)
+        cards=[]
         self.live_log=None
         runs=([self.runs.current] if self.runs.current else [])+self.runs.completed
         self.compare=[r for r in self.compare if any(r is run for run in runs)]
@@ -510,12 +510,12 @@ class DragonBreath(Adw.Application):
             if run is self.runs.current:
                 self.live_log=fields
             self.fill_run(run,fields)
-            listing.append(add(box(True,6,('card','gl-card')),add(box(),title,compare,export),
+            cards.append(add(box(True,6,('card','gl-card')),add(box(),title,compare,export),
                                date,cpu,gpu,overview,trend,details,events,trace))
         self.refresh_comparison()
-        if not self.runs.current and not self.runs.completed:
-            listing.append(label('Your first trial or applied profile will appear here.'))
-        self.log_list.set_child(listing)
+        if not cards:
+            cards.append(label('Your first trial or applied profile will appear here.'))
+        self.log_list.set_child(self.view.runs.populate(cards, pane))
 
     def fill_run(self,run,fields):
         title,date,cpu,gpu,trace,text,overview,stats,events,event_text,graph=fields
@@ -570,7 +570,9 @@ class DragonBreath(Adw.Application):
             focus=self.drag[1] if self.drag else self.hover
             if focus is None and self.plot.has_focus():
                 focus=self.focus_step
-            draw_curve(ctx,w,h,self.display_row(k),(core.CPU_T,core.GPU_T)[k],k,dark,focus)
+            quiet = self.preview=='Quiet' if self.preview else self.policy()!='fixed'
+            draw_curve(ctx,w,h,self.display_row(k),(core.CPU_T,core.GPU_T)[k],k,dark,focus,
+                       running=core.QUIET_IDLE if quiet and k==0 else None)
         else:
             draw_history(ctx,w,h,self.temps[k],k,dark,True)
 

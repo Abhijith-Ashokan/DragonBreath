@@ -108,6 +108,48 @@ class DashboardTests(unittest.TestCase):
                 plots.draw_series(ctx,720,180,[[1700,1800],[0,0]],True,False,capacity)
                 self.assertEqual([call.args[3] for call in caption.call_args_list][3:], expected)
 
+    def test_history_two_column_boundary_and_single_card(self):
+        from dashboard import RunGrid
+        threshold = 2 * RunGrid.MIN_CARD + RunGrid.GAP
+        for count in (2, 3, 50):
+            self.assertEqual(RunGrid.column_count(threshold-1, count), 1)
+            self.assertEqual(RunGrid.column_count(threshold, count), 2)
+        for count in (0, 1):
+            self.assertEqual(RunGrid.column_count(1800, count), 1)
+
+    def test_quiet_marker_tracks_the_cpu_preview_only(self):
+        app = self.app
+        app.sample['quiet_floor'] = 0
+        app.command = MagicMock()
+        with patch.object(self.gui, 'draw_curve') as draw:
+            for profile in ('Quiet','Steady','Automatic','Performance','Quiet'):
+                app.preview_preset(profile)
+                for chip in (0, 1):
+                    app.selected = chip
+                    app.render(app.plot, None, 740, 180, 2)
+                    marker = draw.call_args.kwargs['running']
+                    self.assertEqual(marker, 31 if profile == 'Quiet' and chip == 0 else None)
+        self.assertEqual(app.display_row(0)[0], 0)
+        app.command.assert_not_called()
+
+    def test_quiet_reference_keeps_all_seven_points(self):
+        import cairo
+        import plots
+        ctx = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 720, 180))
+        for floor in (0,31,40,47):
+            speeds = self.gui.core.quiet_curve(floor)
+            before = list(speeds)
+            with patch.object(plots, 'caption', wraps=plots.caption) as caption:
+                plots.draw_curve(ctx,720,180,speeds,self.gui.core.CPU_T,False,True,running=31)
+                labels = [call.args[3] for call in caption.call_args_list]
+                self.assertEqual(labels.count('31% running'), 1)
+                if floor != 31:
+                    self.assertIn(f'{floor}%', labels)
+            self.assertEqual(list(speeds),before)
+            for i, value in enumerate(speeds):
+                point = plots.point_xy(720,180,i,value)
+                self.assertEqual(plots.hit_test(720,180,speeds,*point), i)
+
     def test_missing_power_data_and_zero_watts(self):
         from dashboard import power_values
         self.assertEqual(power_values({},{}),('—',)*4)

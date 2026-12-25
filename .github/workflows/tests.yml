@@ -25,6 +25,12 @@ jobs:
         run: |
           timeout 45s dbus-run-session -- xvfb-run -a /usr/bin/python3 -I capture_ui.py
           test "$(find DragonBreath-UI-* -name '*.png' -size +0c | wc -l)" -eq 5
+      - name: Check resizing and live History reflow
+        env:
+          GTK_A11Y: none
+          GSK_RENDERER: cairo
+          G_DEBUG: fatal-criticals
+        run: timeout 45s dbus-run-session -- xvfb-run -a -s "-screen 0 1920x1080x24" /usr/bin/python3 -I check_layout.py
       - name: Tray protocol on a private session bus
         run: dbus-run-session -- /usr/bin/python3 check_tray.py
       - name: Offline simulator

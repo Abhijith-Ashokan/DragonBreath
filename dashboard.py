@@ -1,5 +1,5 @@
 """Desktop presentation. Navigation never starts, stops or replaces a session."""
-from gi.repository import Gtk, Adw
+from gi.repository import Gtk, Adw, GLib
 
 from plots import draw_series
 from version import VERSION
@@ -125,6 +125,59 @@ def chart_key():
     return add(box(False, 14), label('●  CPU', 'gl-cpu gl-pct'), label('●  GPU', 'gl-gpu gl-pct'))
 
 
+class RunGrid:
+    """Reflow the same cards so resizing preserves focus and open details."""
+    GAP = 12
+    MIN_CARD = 560
+
+    def __init__(self, scroller):
+        self.cards = []
+        self.columns = 1
+        self.pending = False
+        self.width = 0
+        scroller.get_hadjustment().connect('changed', self.resize)
+
+    @classmethod
+    def column_count(cls, width, count):
+        return 2 if count > 1 and width >= 2 * cls.MIN_CARD + cls.GAP else 1
+
+    def populate(self, cards, comparison):
+        self.cards = cards
+        self.comparison = comparison
+        self.grid = Gtk.Grid(column_homogeneous=True, column_spacing=self.GAP,
+                             row_spacing=self.GAP, valign=Gtk.Align.START)
+        for i, card in enumerate(cards):
+            card.set_valign(Gtk.Align.START)
+            self.grid.attach(card, 0, i, 1, 1)
+        self.columns = 1
+        self.reflow()
+        return self.grid
+
+    def resize(self, adjustment):
+        # A page-size change may arrive during GTK layout. Defer allocation
+        # changes until the latest viewport width is available.
+        self.width = adjustment.get_page_size()
+        if not self.pending and self.column_count(self.width, len(self.cards)) != self.columns:
+            self.pending = True
+            GLib.idle_add(self.reflow)
+
+    def reflow(self):
+        self.pending = False
+        columns = self.column_count(self.width, len(self.cards))
+        if self.columns == columns:
+            return GLib.SOURCE_REMOVE
+        self.columns = columns
+        self.comparison.set_orientation(Gtk.Orientation.HORIZONTAL if columns == 2
+                                        else Gtk.Orientation.VERTICAL)
+        self.comparison.set_homogeneous(columns == 2)
+        manager = self.grid.get_layout_manager()
+        for i, card in enumerate(self.cards):
+            cell = manager.get_layout_child(card)
+            cell.set_property('column', i % columns)
+            cell.set_property('row', i // columns)
+        return GLib.SOURCE_REMOVE
+
+
 class Dashboard:
     def __init__(self, app, logo, head, actions):
         self.app = app
@@ -174,7 +227,7 @@ class Dashboard:
                           self.open_editor, app.restore)
         self.stack = Gtk.Stack(vexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        self.trend = Gtk.DrawingArea(content_height=138, hexpand=True)
+        self.trend = Gtk.DrawingArea(content_height=138, hexpand=True, vexpand=True)
         self.trend.set_draw_func(self.draw)
         self.graph_title = label('Fan speed', 'heading', True)
         rpm = Gtk.ToggleButton(label='RPM')
@@ -195,6 +248,7 @@ class Dashboard:
         fan = add(box(True, 10), app.cal_card, app.editor, actions, app.hint)
         app.run_note = note('')
         app.log_list = Gtk.ScrolledWindow(vexpand=True, min_content_height=220)
+        self.runs = RunGrid(app.log_list)
         self.comparison = box(True, 6, ('card','gl-card'))
         self.comparison.set_visible(False)
         history = add(box(True, 8), app.run_note, self.comparison, app.log_list)
@@ -229,15 +283,18 @@ class Dashboard:
         if app.demo:
             desktop.append(note('Login and hardware shortcuts are unavailable in the demo.'))
         else:
+            shortcut = button('Dragon Center button…', app.launcher_setup)
+            shortcut.set_halign(Gtk.Align.START)
             add(desktop, app.login, note('Starts disconnected. The window opens if no tray is available.'),
-                button('Dragon Center button…', app.launcher_setup))
+                shortcut)
         desktop.append(note('With a tray, closing the window keeps an applied profile and recording active. Ctrl+Q quits.'))
         recovery = add(box(True, 9, ('card','gl-card')),
                        note('Restore original before sleep or shutdown. If recovery fails, quit and use the recovery command.'),
                        label('sudo gl63-fans-restore', 'monospace'))
         recovery.get_last_child().set_selectable(True)
-        return add(box(True, 12), label('Quiet preferences', 'heading'), quiet,
-                   label('Desktop', 'heading'), desktop, label('Recovery', 'heading'), recovery)
+        self.preferences = add(box(True, 12), label('Quiet preferences', 'heading'), quiet,
+                               label('Desktop', 'heading'), desktop, label('Recovery', 'heading'), recovery)
+        return Adw.Clamp(maximum_size=860, tightening_threshold=720, child=self.preferences)
 
     def change_option(self, widget, original):
         if not self.syncing and self.app.editable():
