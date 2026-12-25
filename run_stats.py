@@ -349,6 +349,10 @@ class RunHistory:
 
     def update(self, sample, profile):
         kind = sample.get('active')
+        fault = sample.get('fault_sample')
+        if not kind and fault and fault.get('active') in KINDS:
+            # Record the failed poll in the old run, never the post-restore readings.
+            self.update(fault, profile)
         if self.current and self.current.kind != kind:
             self.finish(reason=sample.get('end_reason') or ('profile_switch' if kind in KINDS else 'completed'))
         if kind not in KINDS:

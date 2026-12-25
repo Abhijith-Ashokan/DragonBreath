@@ -469,7 +469,7 @@ class Hardware:
             try:
                 return self.get_once(addr,n)
             except OSError as error:
-                if attempt == 2 or error.errno not in (errno.EIO, errno.EAGAIN, errno.EINTR, errno.ETIMEDOUT):
+                if attempt == 2 or error.errno not in (errno.EIO, errno.EAGAIN, errno.EINTR, errno.ETIME, errno.ETIMEDOUT):
                     raise
                 time.sleep(0.02)
 
@@ -562,6 +562,24 @@ def agree(first, second):
     return min(first, second) > 0 and abs(first-second) <= max(first, second)*0.05
 
 
+def same_band(first, second):
+    # A numerical match must also agree on eligibility for each RPM guard.
+    return (agree(first, second)
+            and all((first < edge) == (second < edge)
+                    for edge in (400, 1400, 1600, 6501, 12001)))
+
+
+def checked(periods):
+    """Choose one measured RPM from an agreeing pair. Never average a stall."""
+    speeds = [fan_rpm(t) for t in periods]
+    for i, first in enumerate(speeds):
+        if first != 0 and not 400 <= first <= 12000:
+            continue
+        if any(same_band(first, other) for other in speeds[i+1:]):
+            return first, 'matched' if i == 0 else 'replaced'
+    return None, 'unavailable' if len(periods) < 2 else 'disputed'
+
+
 def turbo_label(enabled):
     return 'Turbo unknown' if enabled is None else ('Turbo allowed' if enabled else 'Turbo off')
 
@@ -633,10 +651,18 @@ class PresetTrials:
         self.passed.add(name)
 
 
+class TransitionFault(ValueError):
+    """Keep the pre-restore evidence separate from the Automatic reply."""
+    def __init__(self, message, sample):
+        super().__init__(message)
+        self.sample = sample
+
+
 class Controller:
     def __init__(self,io,now=clock, power=None, turbo=None, trials=None):
         self.trials = trials or PresetTrials()
         self.preset = None
+        self.corrected = set()
         self.turbo = turbo
         self.turbo_boot = None
         self.turbo_requested = False
@@ -675,27 +701,81 @@ class Controller:
                     cpu_period=cp, gpu_period=gp,
                     mode=self.val(MODE),boost=bool(self.val(BOOST)&128))
 
+    def fan_periods(self, first, address):
+        read = getattr(self.io, 'get_once', self.io.get)
+        periods = [first]
+        for _ in range(2):
+            try:
+                periods.append(int.from_bytes(read(address, 2), 'big'))
+            except OSError:
+                # A failed extra read consumes a slot. Monitoring is best effort.
+                if not self.active:
+                    break
+                continue
+            if same_band(fan_rpm(first), fan_rpm(periods[-1])):
+                break
+        return periods
+
     def diagnostics(self, sample):
-        """Read-only observations. Never replace a primary control sample."""
+        """Keep all raw evidence alongside the original dashboard values."""
         read = getattr(self.io, 'get_once', self.io.get)
         for chip, counter, percent in (('cpu', 0xcc, 0x71), ('gpu', 0xca, 0x89)):
-            periods = [sample[chip+'_period']]
-            sample[chip+'_periods'] = periods
-            first = fan_rpm(periods[0])
-            try:
-                # A second pair verifies even an in-range spike. Stop after a
-                # third pair on disagreement. No control operation is retried.
-                periods.append(int.from_bytes(read(counter, 2), 'big'))
-                if not agree(first, fan_rpm(periods[1])):
-                    periods.append(int.from_bytes(read(counter, 2), 'big'))
-            except OSError:
-                pass
+            sample[chip+'_periods'] = self.fan_periods(sample[chip+'_period'], counter)
             try:
                 value = read(percent)[0]
                 if value <= 100:
                     sample[chip+'_pct'] = value
             except OSError:
                 pass
+
+    def recheck_temperatures(self, sample, events):
+        # Never filter a plausible high temperature or reuse an earlier poll.
+        for chip, address in (('cpu', 0x68), ('gpu', 0x80)):
+            first = sample[chip]
+            if 10 <= first <= 110:
+                continue
+            values = [first]
+            try:
+                for _ in range(2):
+                    values.append(self.val(address))
+            except OSError:
+                pass
+            events.append(chip.upper() + ' temperature recheck ' + '/'.join(map(str, values)))
+            if len(values) == 3 and all(10 <= t <= 110 for t in values[1:]):
+                sample[chip] = max(values[1:])
+            # Otherwise leave the invalid value for the existing fault guard.
+
+    def control_readings(self, sample):
+        verified = sample.copy()
+        corrected = set()
+        for chip, key in (('cpu','cr'), ('gpu','gr')):
+            rpm, status = checked(sample[chip+'_periods'])
+            if rpm is None:
+                return None, chip.upper() + ' RPM unconfirmed.'
+            if status == 'replaced':
+                # Repeated contradictions can mask a stuck primary sensor.
+                if chip in self.corrected:
+                    return None, chip.upper() + ' RPM repeatedly contradicted.'
+                corrected.add(chip)
+            verified[key] = rpm
+        self.corrected = corrected
+        return verified, ''
+
+    def transition_readings(self, sample):
+        # A journal write can take time. Get a fresh pair before a Quiet change.
+        fresh = self.readings()
+        events = sample['sensor_events']
+        self.recheck_temperatures(fresh, events)
+        periods = self.fan_periods(fresh['cpu_period'], 0xcc)
+        rpm, status = checked(periods)
+        if len(periods) == 3 or status != 'matched' or rpm != fresh['cr']:
+            events.append('CPU transition periods ' + '/'.join(map(str, periods)))
+        check(rpm is not None, 'CPU RPM unconfirmed before Quiet change.')
+        if status == 'replaced':
+            check('cpu' not in self.corrected, 'CPU RPM repeatedly contradicted.')
+            self.corrected.add('cpu')
+        fresh['cr'] = rpm
+        return fresh
 
     def setbyte(self,a,v):
         if self.val(a)!=v:
@@ -857,6 +937,7 @@ class Controller:
                 self.program(effective)
                 check(self.tables()==effective,'Curve readback failed.')
                 self.setbyte(MODE,ADV)
+            self.corrected.clear()
             self.preset=preset
             self.active=action
             self.trial_hot=False
@@ -890,7 +971,7 @@ class Controller:
         # can leave either value at any modified step, including during restore.
         self.save_profile(kind=self.active,previous_cpu=old,cpu=target,gpu=GPU,policy=self.policy)
         if self.policy=='quiet-stop' and old[0]==0:
-            readings=self.readings()
+            readings=self.transition_readings(s)
             check(not temperature_fault(readings) and self.now()-now<=3,
                   'Telemetry changed before fan start.')
             if self.active=='test':
@@ -904,7 +985,7 @@ class Controller:
                 self.quiet.reason = 'Cooled before startup · waiting for 46 °C'
                 return
         elif target[0]==0:
-            readings=self.readings()
+            readings=self.transition_readings(s)
             check(self.policy=='quiet-stop' and not temperature_fault(readings)
                   and self.now()-now<=3 and 1400<=readings['cr']<=6500,
                   'Telemetry changed before fan stop.')
@@ -916,7 +997,7 @@ class Controller:
                 self.quiet.reason='Waiting for cooling'
                 return
         elif target[0]==QUIET_IDLE:
-            readings=self.readings()
+            readings=self.transition_readings(s)
             check(self.quiet.confirmed and 1400<=readings['cr']<=6500
                   and not temperature_fault(readings) and self.now()-now<=3,
                   'Quiet rotation or telemetry changed before the idle step.')
@@ -995,6 +1076,10 @@ class Controller:
         s=self.readings()
         action=self.active
         end_reason = None
+        fault_sample = None
+        if action and action != 'calibrate':
+            s['sensor_events'] = []
+            self.recheck_temperatures(s, s['sensor_events'])
         if action != 'calibrate':
             self.diagnostics(s)
         now=self.now()
@@ -1019,24 +1104,31 @@ class Controller:
                 cause='Fan curve changed externally.'
             # Valid heat must not clear Boost or discard higher fan requests.
             # Normal time limits, invalid telemetry and control faults still win.
-            cause=temperature_fault(s) or cause
+            verified, fan_fault = self.control_readings(s)
+            cause=temperature_fault(s) or cause or fan_fault
             if heat_warning(s) and action=='test':
                 self.trial_hot=True
-            for i,(temp,rpm,threshold) in enumerate(((s['cpu'],s['cr'],50),(s['gpu'],s['gr'],55))):
-                expected=action=='boost' or self.effective[i][0] or temp>threshold
-                if not expected or 400<=rpm<=12000:
-                    self.last[i]=now
-                elif now-self.last[i]>=8 or done:
-                    cause='Expected fan speed missing or implausible.'
+            if not cause:
+                for i,(key,temp,threshold) in enumerate((('cr',s['cpu'],50),('gr',s['gpu'],55))):
+                    expected=action=='boost' or self.effective[i][0] or temp>threshold
+                    if not expected or 400<=verified[key]<=12000:
+                        self.last[i]=now
+                    elif now-self.last[i]>=8 or done:
+                        cause='Expected fan speed missing or implausible.'
             if self.quiet and not cause:
-                cause=self.quiet.observe(s,now,elapsed)
+                cause=self.quiet.observe(verified,now,elapsed)
                 if done and not cause:
                     cause=self.quiet.trial_error(now)
             if cause or done:
                 peak=self.quiet.start_peak if action=='test' and self.policy=='quiet-stop' else None
+                if cause and self.quiet:
+                    s['quiet_floor'] = self.quiet.floor
                 self.restore()
                 end_reason = 'controller_fault' if cause else 'completed'
                 if cause:
+                    fault_sample = s
+                    fault_sample['active'] = action
+                    fault_sample['sensor_events'].append('Restore after ' + cause)
                     self.trials.invalidate(self.preset)
                     self.approved=self.approved_policy=None
                     self.notice=cause+' '+self.notice
@@ -1057,11 +1149,16 @@ class Controller:
                                      'Automatic restored. Apply only if the start sounded quiet.')
                 s=self.readings()
             elif self.quiet:
+                previous_floor = self.quiet.floor
                 try:
                     self.adjust_quiet(s,now)
-                except Exception:
+                except Exception as error:
                     self.approved=self.approved_policy=None
                     self.restore()
+                    if isinstance(error, ValueError):
+                        s.update(active=action, quiet_floor=previous_floor)
+                        s['sensor_events'].append('Restore after Quiet transition check failed.')
+                        raise TransitionFault(str(error), s) from error
                     raise
         if self.calibration:
             s['calibration']=self.calibration.status(now,self.active=='calibrate')
@@ -1078,6 +1175,8 @@ class Controller:
                     self.io.save(record)
                     self.turbo_boot = None
                 s['warning'] = s['warning'] or 'Turbo Boost changed or unavailable. Quiet fan control is still active.'
+        if fault_sample:
+            s['fault_sample'] = fault_sample
         if end_reason:
             s['end_reason'] = end_reason
         s['validated'] = sorted(self.trials.passed)
@@ -1140,6 +1239,8 @@ def serve(c,control):
                     result=c.tick()
                     result['notice']=str(err)
                     result['end_reason']='controller_fault'
+                    if isinstance(err, TransitionFault):
+                        result['fault_sample'] = err.sample
                 if c.power is not None:
                     result['watts'] = c.power.read(c.now())
                 msg=json.dumps(result).encode()+b'\n'

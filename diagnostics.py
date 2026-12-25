@@ -5,10 +5,11 @@ from dataclasses import dataclass, field
 import gzip
 import io
 import json
+import re
 import zlib
 from typing import NamedTuple
 
-from controller import agree, fan_rpm, turbo_label
+from controller import checked, fan_rpm, turbo_label
 
 POWER_SOURCES = ('AC', 'Battery')
 POWER_PROFILES = ('power-saver', 'balanced', 'performance')
@@ -22,15 +23,12 @@ EVENTS = ('CPU start', 'Possible firmware start', 'GPU start', 'CPU recheck',
           'GPU recheck', 'CPU high startup', 'GPU high startup')
 
 
-def checked(periods):
-    """Return a corroborated speed and the evidence for it, never invent a stop."""
-    speeds = [fan_rpm(t) for t in periods]
-    for i, first in enumerate(speeds):
-        for other in speeds[i+1:]:
-            if (agree(first, other) and (first == 0 or 400 <= first <= 12000)
-                    and (other == 0 or 400 <= other <= 12000)):
-                return first, 'matched' if i == 0 else 'replaced'
-    return None, 'unavailable' if len(periods) < 2 else 'disputed'
+def valid_event(tag):
+    # Only the helper's bounded, printable evidence can supplement legacy tags.
+    return (type(tag) is str and (tag in EVENTS or
+            re.fullmatch(r'(?:CPU|GPU) temperature recheck [0-9]{1,3}(?:/[0-9]{1,3}){0,2}'
+                         r'|CPU transition periods [0-9]{1,5}(?:/[0-9]{1,5}){0,2}'
+                         r'|Restore after [A-Za-z0-9 .%°·,–-]{1,128}', tag)))
 
 
 class Row(NamedTuple):
@@ -72,8 +70,8 @@ class Row(NamedTuple):
                 and (self.turbo_enabled is None or type(self.turbo_enabled) is bool)
                 and (self.cpu_freq_mhz is None or (integer(self.cpu_freq_mhz, 10000) and self.cpu_freq_mhz > 0))
                 and self.request in (*REQUESTS, None)
-                and type(self.events) is list and len(self.events) <= len(EVENTS)
-                and all(tag in EVENTS for tag in self.events)):
+                and type(self.events) is list and len(self.events) <= len(EVENTS) + 6
+                and all(valid_event(tag) for tag in self.events)):
             raise ValueError('Invalid diagnostic reading')
 
     def csv_fields(self):
@@ -141,7 +139,7 @@ class Diagnostics:
         row = Row(number, ms, sample['cpu'], sample.get('intel'), sample['gpu'],
                   sample.get('watts'), sample.get('quiet_floor'), sample.get('cpu_pct'),
                   sample.get('gpu_pct'), sample['cpu_periods'], sample['gpu_periods'],
-                  sample.get('quiet_start'), [],
+                  sample.get('quiet_start'), list(sample.get('sensor_events', ())),
                   source if source in POWER_SOURCES else None,
                   profile if profile in POWER_PROFILES else None,
                   turbo if type(turbo) is bool else None,

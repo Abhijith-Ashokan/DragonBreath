@@ -1,0 +1,30 @@
+name: DragonBreath tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi python3-cairo gir1.2-glib-2.0 dbus-daemon desktop-file-utils
+      - name: Unit tests and sensor fault injection
+        run: /usr/bin/python3 -m unittest discover -v
+      - name: Tray protocol on a private session bus
+        run: dbus-run-session -- /usr/bin/python3 check_tray.py
+      - name: Offline simulator
+        run: |
+          /usr/bin/python3 check_flow.py --default
+      - name: Validate launcher and build package
+        run: |
+          desktop-file-validate io.github.gl63.DragonBreath.desktop
+          ./build.sh
+          dpkg-deb --info gl63-fans_*_all.deb
