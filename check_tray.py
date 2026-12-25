@@ -36,7 +36,12 @@ def run():
     props=call(PATH,'org.freedesktop.DBus.Properties','GetAll',V('(s)',(ITEM,)))[0]
     assert props['Menu']==MENU and props['Title']=='DragonBreath'
     tree=call(MENU,BAR,'GetLayout',V('(iias)',(0,-1,[])))
-    assert tree[1][2][5][1]['label']=='Show DragonBreath'
+    assert {key:props.get('label') for key,props,_ in tree[1][2]}[1]=='Show DragonBreath'
+    t.profile_action=events.append
+    t.set_profiles('Automatic', {'Steady','Performance','Cooler Boost'})
+    assert call(MENU,BAR,'GetProperty',V('(is)',(8,'toggle-state')))==(1,)
+    call(MENU,BAR,'Event',V('(isvu)',(9,'clicked',V('i',0),0)))
+    assert events.pop()=='Steady'
     t.update({'cpu':42,'gpu':35,'cr':2402,'gr':0})
     labels=call(MENU,BAR,'GetGroupProperties',V('(aias)',([3,4],[])))[0]
     assert '2,402 RPM' in labels[0][1]['label']

@@ -19,6 +19,10 @@ import time
 FW = b"16P6EMS1.104"
 CPU_T, GPU_T = (50,57,64,71,78,85), (55,60,65,70,75,80)
 CPU, GPU = (0,40,47,54,61,68,75), (0,53,59,65,71,77,83)
+FIXED_PRESETS = {
+    'Steady': ((40,) + CPU[1:], GPU),
+    'Performance': ((42,49,56,65,75,86,100), (53,57,65,72,80,90,100)),
+}
 AUTO, ADV = 0x0c, 0x8c
 MODE, BOOST = 0xf4, 0x98
 PARAM = Path('/sys/module/ec_sys/parameters/write_support')
@@ -590,8 +594,49 @@ class IntelTurbo:
         check(size == len(value) and self.enabled() is enabled, 'Intel Turbo Boost readback failed.')
 
 
+class PresetTrials:
+    """Only the live helper uses disk. No desktop data grants approval."""
+    def __init__(self, directory=None):
+        self.directory = directory
+        self.passed = set()
+        if directory is not None:
+            for name in FIXED_PRESETS:
+                try:
+                    if self.path(name).read_bytes() == self.receipt(name):
+                        self.passed.add(name)
+                except OSError:
+                    pass
+
+    def path(self, name):
+        return self.directory / ('trial-' + name.lower() + '.json')
+
+    @staticmethod
+    def receipt(name):
+        # Bump the format if the fixed trial requirements change.
+        return json.dumps([1, FW.decode(), CPU_T, GPU_T, name, FIXED_PRESETS[name]]).encode()
+
+    def invalidate(self, name):
+        if type(name) is str and name in self.passed:
+            self.passed.remove(name)
+            if self.directory is not None:
+                self.path(name).unlink(missing_ok=True)
+
+    def approve(self, name):
+        if self.directory is not None:
+            path = self.path(name)
+            temp = path.with_suffix('.tmp')
+            with temp.open('wb') as f:
+                f.write(self.receipt(name))
+                f.flush()
+                os.fsync(f.fileno())
+            temp.replace(path)
+        self.passed.add(name)
+
+
 class Controller:
-    def __init__(self,io,now=clock, power=None, turbo=None):
+    def __init__(self,io,now=clock, power=None, turbo=None, trials=None):
+        self.trials = trials or PresetTrials()
+        self.preset = None
         self.turbo = turbo
         self.turbo_boot = None
         self.turbo_requested = False
@@ -724,6 +769,9 @@ class Controller:
         # Only allow boost again after the original fan settings are verified.
         # A failed restore keeps the record for gl63-fans-restore.
         self.restore_turbo(data)
+        if not self.changed and data.get('preset'):
+            # Fresh helper recovering a previously interrupted fixed preset.
+            self.trials.invalidate(data['preset'])
         self.io.save(None)
         self.turbo_boot = None
         self.turbo_requested = False
@@ -741,6 +789,10 @@ class Controller:
         action=cmd['op']
         policy=cmd.get('policy','fixed')
         check(policy in ('quiet','quiet-stop','fixed'),'Unknown profile policy.')
+        preset = cmd.get('preset')
+        if preset is not None:
+            check(action in ('test','apply') and policy == 'fixed' and
+                  type(preset) is str and preset in FIXED_PRESETS, 'Unknown fixed preset.')
         disable = cmd.get('disable_turbo', False)
         check(type(disable) is bool and ('disable_turbo' not in cmd or
               (action in ('apply','test') and policy in ('quiet','quiet-stop'))),
@@ -760,12 +812,15 @@ class Controller:
                 seq=(QUIET_CPU,GPU)
             else:
                 seq=curves(cmd['cpu'],cmd['gpu'])
-            # Only the two exact built-in Quiet policies validated above can
-            # start directly. The fixed editor still requires a matching trial.
+            if preset:
+                check(seq == FIXED_PRESETS[preset], 'Preset curves do not match.')
             if action=='apply' and policy=='fixed':
-                check(seq==self.approved and policy==self.approved_policy,'Test this exact profile first.')
+                # Never grant a changed curve permission based on a GUI label.
+                tested = seq == self.approved and policy == self.approved_policy
+                check(tested or preset in self.trials.passed, 'Test this exact profile first.')
             elif action=='test':
                 self.approved=self.approved_policy=None
+                self.trials.invalidate(preset)
         quiet=QuietPolicy() if policy=='quiet' else None
         effective=seq
         if policy=='quiet-stop':
@@ -788,7 +843,8 @@ class Controller:
         if action=='calibrate':
             self.io.save(dict(kind=action,speed=CAL_STEPS[0]))
         else:
-            self.save_profile(kind=action,cpu=effective[0],gpu=effective[1],policy=policy)
+            fields = {'preset':preset} if preset else {}
+            self.save_profile(kind=action,cpu=effective[0],gpu=effective[1],policy=policy,**fields)
         self.changed=True
         self.pending=True
         try:
@@ -801,6 +857,7 @@ class Controller:
                 self.program(effective)
                 check(self.tables()==effective,'Curve readback failed.')
                 self.setbyte(MODE,ADV)
+            self.preset=preset
             self.active=action
             self.trial_hot=False
             self.seq=seq
@@ -808,6 +865,7 @@ class Controller:
             self.quiet=quiet
             self.policy=policy
             self.t0=self.now()
+            self.trial_last=self.t0
             if action=='calibrate':
                 self.calibration=Calibration(self.t0)
             self.last=[self.t0,self.t0]
@@ -936,6 +994,7 @@ class Controller:
     def tick(self):
         s=self.readings()
         action=self.active
+        end_reason = None
         if action != 'calibrate':
             self.diagnostics(s)
         now=self.now()
@@ -947,6 +1006,10 @@ class Controller:
         elif action:
             cause=''
             done=limit and elapsed>=limit
+            if action=='test' and self.preset:
+                if now-self.trial_last>5:
+                    cause='Preset validation interrupted.'
+                self.trial_last=now
             if action=='boost':
                 if not s['boost']:
                     cause='Boost switched off.'
@@ -972,15 +1035,23 @@ class Controller:
             if cause or done:
                 peak=self.quiet.start_peak if action=='test' and self.policy=='quiet-stop' else None
                 self.restore()
+                end_reason = 'controller_fault' if cause else 'completed'
                 if cause:
+                    self.trials.invalidate(self.preset)
                     self.approved=self.approved_policy=None
                     self.notice=cause+' '+self.notice
                 elif action=='test' and self.trial_hot:
+                    end_reason = 'temperature_limit'
                     self.notice='Trial reached high temperatures. Automatic restored. Retest at idle.'
                 elif action=='test':
                     self.approved=self.seq
                     self.approved_policy=self.policy
                     self.notice='Trial complete. Automatic restored. Check the readings before applying.'
+                    if self.preset:
+                        try:
+                            self.trials.approve(self.preset)
+                        except OSError:
+                            self.notice='Trial passed. Approval is valid only in this session. Automatic restored.'
                     if peak is not None:
                         self.notice=(f'Cycle verified · sampled startup peak {peak:,} RPM. '
                                      'Automatic restored. Apply only if the start sounded quiet.')
@@ -1007,6 +1078,9 @@ class Controller:
                     self.io.save(record)
                     self.turbo_boot = None
                 s['warning'] = s['warning'] or 'Turbo Boost changed or unavailable. Quiet fan control is still active.'
+        if end_reason:
+            s['end_reason'] = end_reason
+        s['validated'] = sorted(self.trials.passed)
         s.update(active=self.active or '',remaining=max(0,math.ceil(limit-elapsed)) if limit and self.active else 0,
                  pending=self.pending,notice=self.notice,approved=self.approved,approved_policy=self.approved_policy,
                  original=self.tables()==(CPU,GPU) if not self.active else False)
@@ -1065,6 +1139,7 @@ def serve(c,control):
                         c.restore()
                     result=c.tick()
                     result['notice']=str(err)
+                    result['end_reason']='controller_fault'
                 if c.power is not None:
                     result['watts'] = c.power.read(c.now())
                 msg=json.dumps(result).encode()+b'\n'
@@ -1082,7 +1157,8 @@ def main(arg):
             os.close(0)
     for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):
         signal.signal(sig,stop)
-    c=Controller(Hardware(), power=PackagePower() if arg != 'restore' else None, turbo=IntelTurbo())
+    c=Controller(Hardware(), power=PackagePower() if arg != 'restore' else None,
+                 turbo=IntelTurbo(), trials=PresetTrials(STATE))
     if arg=='restore':
         c.restore()
         print(c.notice)

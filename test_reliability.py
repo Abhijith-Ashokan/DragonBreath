@@ -1,7 +1,5 @@
 """Regression tests for the 0.4.1 heat handoff and interrupted I/O."""
-import ast
 import errno
-from pathlib import Path
 import unittest
 from unittest.mock import patch, Mock
 
@@ -10,10 +8,7 @@ from demo import Dummy
 
 
 def performance():
-    source=Path(__file__).with_name('dragonbreath.py').read_text()
-    presets=next(n.value for n in ast.parse(source).body
-                 if isinstance(n,ast.Assign) and n.targets[0].id=='PROFILES')
-    return ast.literal_eval(next(v for k,v in zip(presets.keys,presets.values) if k.value=='Performance'))
+    return [[42,49,56,65,75,86,100],[53,57,65,72,80,90,100]]
 
 
 class Reliability(unittest.TestCase):

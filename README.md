@@ -2,20 +2,34 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.14 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.15 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.14
+## New in v0.4.15
 
-**Quiet now disables Intel Turbo Boost by default** for both fan-stop and continuous runs, including optional trials. This limits CPU boost across all apps and can slow demanding work. Uncheck **Disable Turbo Boost** before starting Quiet to keep your usual CPU settings. The choice lasts until you quit.
+**Switch profiles from the dashboard or tray.** Choose Automatic, Quiet, Steady, Performance or a 60-second Cooler Boost. The checkmark follows the active mode. When switching, DragonBreath restores the original settings, checks the controller and temperatures again, then starts the confirmed action.
+
+| Destination | First use | Later use |
+|---|---|---|
+| Automatic | Restore original | Restore original |
+| Quiet | Apply directly | Apply directly |
+| Steady or Performance | Test each for 30 seconds, then apply | Apply the validated preset directly |
+| Custom | Test the exact pair | Test again after edits or a new control session |
+| Cooler Boost | Confirm the timed run | Returns to Automatic |
+
+The previous Quiet fan curves, timers and Turbo behaviour are unchanged. The editor remembers your last named selection and both Quiet options. **Launch and login remain disconnected.** Run history and CSV now include the app version and why a run ended. [Switching and trial details](docs/guide.md#switching-profiles)
+
+## Quiet CPU control in v0.4.14
+
+**Quiet now disables Intel Turbo Boost by default** for both fan-stop and continuous runs, including optional trials. This limits CPU boost across all apps and can slow demanding work. Uncheck **Disable Turbo Boost** before starting Quiet to keep your usual CPU settings. The app remembers this choice from v0.4.15 onward.
 
 The dashboard and tray show the observed Turbo setting. Closing to the tray keeps an applied Quiet run active. **Restore original** ends it and restores the previous Turbo setting after verifying Automatic fan control. If Turbo was already off, DragonBreath leaves it off. [Quiet settings and recovery](docs/guide.md#intel-turbo-boost)
 
-CSV exports add `turbo_enabled` and `cpu_freq_mhz`. Fan curves, cooling timers and the Ubuntu power profile are unchanged. The integrated switch has simulator coverage and still needs verification on a live GL63.
+CSV exports add `turbo_enabled` and `cpu_freq_mhz`. Fan curves, cooling timers and the Ubuntu power profile are unchanged. The integrated switch has been observed in a short GL63 browsing session.
 
 ## Power recording in v0.4.13
 
@@ -57,9 +71,9 @@ Open **Run history → CPU fan statistics** to compare observed starts, startup 
 
 ## Applying Quiet
 
-**Quiet** opens with **Allow fan stop** checked. After **Connect → Enable controls**, choose **Apply profile** and confirm. Both Quiet variants can run without a timed trial. Uncheck **Allow fan stop** for continuous airflow until you quit the app. Launching DragonBreath alone leaves fan control unchanged.
+**Allow fan stop** is checked by default in Quiet. After **Connect → Enable controls**, choose **Apply profile** and confirm. Both Quiet variants can run without a timed trial. Uncheck **Allow fan stop** for continuous airflow during Quiet. Launching DragonBreath alone leaves fan control unchanged.
 
-From an applied fixed profile, click **Quiet** and confirm to switch. DragonBreath verifies restoration of Automatic before applying Quiet. The original start limits and live rotation checks still apply. Steady, Performance and custom curves still need a matching trial.
+From an applied fixed profile, click **Quiet** and confirm to switch. DragonBreath verifies restoration of Automatic before applying Quiet. The original start limits and live rotation checks still apply. DragonBreath remembers validated built-in presets across launches.
 
 When a hold is active, Quiet with fan stop shows the threshold and the time remaining.
 
@@ -116,7 +130,7 @@ These previews use the v0.3 chart renderer. Points represent discrete steps. The
 | Check cooling without opening the window | Connect, then open the tray icon menu |
 | Exit completely | Ctrl+Q or Quit DragonBreath |
 
-Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. Editing or loading a saved pair selects fixed curves and changes only the preview. Reselect Quiet for adaptive timing. For fixed profiles the app requires a successful trial of the same pair and timing policy before **Apply profile** becomes available.
+Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. From Automatic, editing or loading a saved pair updates the preview. From an applied profile, loading a different pair prompts you to confirm a switch. Reselect Quiet for adaptive timing. For fixed profiles the app requires a successful trial of the same pair and timing policy before **Apply profile** becomes available.
 
 ## Install on Ubuntu
 
@@ -129,7 +143,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.14_all.deb
+sudo apt install ./gl63-fans_0.4.15_all.deb
 dragonbreath --demo
 ```
 

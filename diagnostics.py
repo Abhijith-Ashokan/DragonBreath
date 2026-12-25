@@ -1,4 +1,5 @@
 """Diagnostic-only analysis and export. No hardware access or control decisions."""
+import copy
 import csv
 from dataclasses import dataclass, field
 import gzip
@@ -303,7 +304,7 @@ def csv_snapshot(run):
             rows = run.diagnostics.rows()
     else:
         rows = list(run.trace)
-    return run, rows
+    return copy.copy(run), rows
 
 
 def write_csv(stream, snapshot):
@@ -315,20 +316,22 @@ def write_csv(stream, snapshot):
         name = "'"+name
     prefix = [run.started,run.kind,name]
     columns = ['started_local','run_kind','profile']
+    suffix = [run.app_version, run.end_reason]
+    metadata = POWER_COLUMNS + ['app_version', 'end_reason']
     if run.diagnostics:
         columns += ['sample','elapsed_ms','ec_cpu_c','intel_c','ec_gpu_c','package_w',
                     'quiet_min_pct','ec_cpu_pct','ec_gpu_pct','quiet_start','events']
         for chip in ('cpu','gpu'):
             columns += [chip+'_'+key for key in ('raw_rpm','checked_rpm','check',
                                                  'period_1','period_2','period_3')]
-        writer.writerow(columns + POWER_COLUMNS)
+        writer.writerow(columns + metadata)
         for row in rows:
-            writer.writerow(prefix+row.csv_fields())
+            writer.writerow(prefix+row.csv_fields()+suffix)
     else:
         writer.writerow(columns+['elapsed_s','ec_cpu_c','intel_c','cpu_raw_rpm',
-                                 'ec_gpu_c','gpu_raw_rpm','quiet_min_pct'] + POWER_COLUMNS)
+                                 'ec_gpu_c','gpu_raw_rpm','quiet_min_pct'] + metadata)
         for row in rows:
-            writer.writerow(prefix+row+[None]*len(POWER_COLUMNS))
+            writer.writerow(prefix+row+[None]*len(POWER_COLUMNS)+suffix)
 
 
 def csv_text(run):

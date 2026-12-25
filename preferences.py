@@ -54,6 +54,7 @@ class Preferences:
     def __init__(self, base=None):
         config = Path(base or os.getenv('XDG_CONFIG_HOME') or Path.home()/'.config')
         self.path = config/'dragonbreath'/'profiles.json'
+        self.settings = self.path.with_name('settings.json')
         self.login = config/'autostart'/'io.github.gl63.DragonBreath.desktop'
 
     def load(self):
@@ -83,6 +84,22 @@ class Preferences:
 
     def _commit(self, rows):
         atomic_text(self.path, json.dumps(rows, indent=2, ensure_ascii=False)+'\n')
+
+    def choices(self):
+        if not self.settings.exists():
+            return 'Quiet', True, True
+        if self.settings.stat().st_size > 4096:
+            raise ValueError('Settings file is too large.')
+        data = json.loads(self.settings.read_text(encoding='utf-8'))
+        if (type(data) is not dict or set(data) != {'profile','allow_stop','disable_turbo'}
+                or type(data['profile']) is not str or not 1 <= len(data['profile']) <= 32
+                or not data['profile'].isprintable() or type(data['allow_stop']) is not bool
+                or type(data['disable_turbo']) is not bool):
+            raise ValueError('Invalid saved settings.')
+        return data['profile'], data['allow_stop'], data['disable_turbo']
+
+    def remember(self, name, stop, disable):
+        atomic_text(self.settings, json.dumps(dict(profile=name,allow_stop=stop,disable_turbo=disable))+'\n')
 
     def migrate_login(self):
         # Only upgrade an opt-in entry created verbatim by an earlier release.

@@ -65,3 +65,19 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prefs.startup(False)
         self.assertEqual(self.prefs.login.read_text(),'other')
+
+    def test_profile_choices_do_not_enable_login(self):
+        self.assertEqual(self.prefs.choices(),('Quiet',True,True))
+        self.prefs.remember('Steady',False,True)
+        self.assertEqual(self.prefs.choices(),('Steady',False,True))
+        self.assertFalse(self.prefs.login.exists())
+        self.assertEqual(self.prefs.settings.stat().st_mode & 0o777, 0o600)
+
+    def test_invalid_profile_choices_rejected(self):
+        self.prefs.remember('Quiet',True,True)
+        for data in ('[]', '{', 'x'*4097,
+                     '{"profile":"Quiet","allow_stop":1,"disable_turbo":true}',
+                     '{"profile":"Quiet","allow_stop":true,"disable_turbo":false,"apply":true}'):
+            self.prefs.settings.write_text(data)
+            with self.assertRaises(ValueError):
+                self.prefs.choices()

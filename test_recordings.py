@@ -47,6 +47,12 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(len(csv_text(loaded).splitlines()), 832)
         self.assertEqual(csv_text(run), csv_text(loaded))
 
+    def assert_finished(self, before, run, reason):
+        rows=list(csv.DictReader(io.StringIO(before)))
+        self.assertTrue(all(row['end_reason']=='' for row in rows))
+        self.assertEqual([dict(row,end_reason=reason) for row in rows],
+                         list(csv.DictReader(io.StringIO(csv_text(run)))))
+
     def test_exact_chunk_and_history_boundaries(self):
         for n in (180, 181, 255, 256, 257, 512):
             with self.subTest(n=n):
@@ -57,7 +63,7 @@ class RecordingTests(unittest.TestCase):
                 self.assertEqual(bool(loaded.archive), n > 180)
                 self.assertTrue(loaded.interrupted)
                 self.assertFalse(loaded.partial_export())
-                self.assertEqual(before, csv_text(loaded))
+                self.assert_finished(before,loaded,'interrupted')
                 self.assertEqual(len(before.splitlines()), n+1)
 
     def test_partial_legacy_data_stays_available(self):
@@ -104,11 +110,11 @@ class RecordingTests(unittest.TestCase):
         with patch('run_stats.atomic_output', side_effect=OSError('full')):
             self.history.finish()
         self.assertTrue(self.history.error)
-        self.assertEqual(before, csv_text(self.history.completed[0]))
+        self.assert_finished(before,self.history.completed[0],'completed')
         self.send(5)
         self.history.finish()
         self.assertFalse(self.history.error)
-        self.assertEqual(before, csv_text(RunHistory(self.root).completed[1]))
+        self.assert_finished(before,RunHistory(self.root).completed[1],'completed')
 
     def test_prune_only_after_successful_index_write(self):
         with patch('run_stats.LIMIT', 2):

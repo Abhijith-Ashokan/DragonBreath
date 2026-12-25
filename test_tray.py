@@ -34,7 +34,7 @@ class TrayTests(unittest.TestCase):
     def test_menu(self):
         rev,root=self.send('GetLayout',V('(iias)',(0,-1,[])))
         self.assertEqual(rev,1)
-        self.assertEqual(root[2][5][1]['label'],'Show DragonBreath')
+        self.assertEqual({key:props.get('label') for key,props,_ in root[2]}[1],'Show DragonBreath')
         props=self.send('GetGroupProperties',V('(aias)',([1],[])))[0]
         self.assertEqual(props[0][1]['visible'],True)
         self.assertEqual(self.send('GetProperty',V('(is)',(1,'label'))),('Show DragonBreath',))
@@ -85,7 +85,7 @@ class TrayTests(unittest.TestCase):
         changes=self.tray.bus.emit_signal.call_args.args[4].unpack()[0]
         self.assertEqual(changes,[(4,{'label':'GPU   ·   39 °C   ·   0 RPM'})])
         rows=self.send('GetLayout',V('(iias)',(0,-1,[])))[1][2]
-        self.assertEqual([r[0] for r in rows],[5,3,4,10,6,1,7,11,2])
+        self.assertEqual([r[0] for r in rows],[5,3,4,10,8,6,9,12,13,11,7,1,2])
         self.assertFalse(rows[0][1]['enabled'])
         self.tray.update()
         self.assertIn('Offline',self.send('GetProperty',V('(is)',(4,'label')))[0])
@@ -129,5 +129,22 @@ class TrayTests(unittest.TestCase):
         item.history_action.assert_called_once_with()
         tree=self.send('GetLayout',V('(iias)',(0,-1,[])))[1][2]
         self.assertEqual(tree[3][1]['type'],'separator')
-        self.assertEqual(tree[4][1]['toggle-type'],'checkmark')
-        self.assertEqual(tree[4][1]['label'],'Quiet mode')
+        self.assertEqual(tree[5][1]['toggle-type'],'checkmark')
+        self.assertEqual(tree[5][1]['label'],'Quiet mode')
+
+    def test_profile_dispatch_and_checks(self):
+        item=self.tray
+        item.bus=Mock()
+        item.profile_action=Mock()
+        item.set_profiles('Steady', {'Performance','Automatic','Cooler Boost'})
+        for key,name in [(8,'Automatic'),(9,'Steady'),(12,'Performance'),(13,'Cooler Boost')]:
+            state=self.send('GetLayout',V('(iias)',(key,0,[])))[1][1]
+            self.assertEqual(state['toggle-state'],int(name=='Steady'))
+            self.assertEqual(state['enabled'],name!='Steady')
+            item.profile_action.reset_mock()
+            click=(key,'clicked',V('i',0),0)
+            self.send('EventGroup',V('(a(isvu))',([click,click],)))
+            if name=='Steady':
+                item.profile_action.assert_not_called()
+            else:
+                item.profile_action.assert_called_once_with(name)

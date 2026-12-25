@@ -66,6 +66,7 @@ def main():
             app.command('test')
             wait(lambda: app.sample['active'] == 'test')
             wait(lambda: app.sample['approved'], 35)
+            assert app.sample['validated']==['Steady']
             app.command('apply')
             wait(lambda: app.sample['active'] == 'apply')
             assert app.close_window()
@@ -84,6 +85,28 @@ def main():
             assert app.runs.current.profile == 'Quiet · Fan stop'
             assert app.sample['active'] == 'apply' and app.sample['turbo_enabled'] is False
             app.tray.update.assert_called_with(app.sample, 'Applied · Quiet · Fan stop')
+            def choose(target):
+                with patch.object(app,'confirm') as prompt:
+                    app.tray_profile(target)
+                    prompt.assert_called_once()
+                    prompt.call_args.args[3]()
+
+            choose('Performance')
+            wait(lambda: app.sample['active']=='test')
+            assert app.sample['turbo_enabled'] is True
+            wait(lambda: app.sample['original'] and 'Performance' in app.sample['validated'],35)
+            assert app.sample['validated']==['Performance','Steady']
+            choose('Performance')
+            wait(lambda: app.active_profile()=='Performance')
+            choose('Steady')
+            wait(lambda: app.active_profile()=='Steady')
+            choose('Cooler Boost')
+            wait(lambda: app.active_profile()=='Cooler Boost')
+            choose('Automatic')
+            wait(lambda: app.active_profile()=='Automatic')
+            choose('Quiet')
+            wait(lambda: app.active_profile()=='Quiet')
+            assert app.sample['turbo_enabled'] is False
             app.prepare_sleep()
             wait(lambda: not app.control)
             assert app.sample['original'] and app.sample['mode'] == gui.core.AUTO
@@ -92,17 +115,23 @@ def main():
             app.tray.update.assert_called_with(app.sample, 'Automatic')
             assert app.runs.current is None
             runs = gui.RunHistory(state).completed
-            assert [r.kind for r in runs] == ['apply', 'apply', 'test', 'apply']
-            exported = list(csv.DictReader(io.StringIO(csv_text(runs[1]))))
+            assert [r.kind for r in runs] == ['apply','boost','apply','apply','test','apply','apply','test','apply']
+            assert [r.end_reason for r in runs] == [
+                'sleep','manual_restore','profile_switch','profile_switch','completed',
+                'profile_switch','profile_switch','completed','manual_restore']
+            assert all(r.app_version==gui.VERSION for r in runs)
+            steady=runs[-3]
+            assert steady.profile=='Steady'
+            exported = list(csv.DictReader(io.StringIO(csv_text(steady))))
             assert all(row['turbo_enabled']=='1' for row in exported)
             assert all(row['turbo_enabled']=='0' for row in csv.DictReader(io.StringIO(csv_text(runs[0]))))
             assert exported[0]['power_source'] == 'Battery' and exported[0]['power_profile'] == 'power-saver'
             assert exported[-1]['power_source'] == 'AC' and exported[-1]['power_profile'] == 'balanced'
-            assert all(row[2] == 42 for row in runs[1].trace)
-            assert runs[1].samples >= 4 and runs[1].ranges['cr'][0] > 0
+            assert all(row[2] == 42 for row in steady.trace)
+            assert steady.samples >= 4 and steady.ranges['cr'][0] > 0
             app.quit_app()
             assert app.closing and process.wait(3) == 0
-            print('Hidden login, tray Quiet on/off, Steady trial, hidden recording, switch to Quiet, power handoff and history passed')
+            print('Hidden login, tray Quiet on/off, both preset trials, live switches, boost, power handoff and history passed')
         finally:
             process.stdin.close()
             process.wait(3)

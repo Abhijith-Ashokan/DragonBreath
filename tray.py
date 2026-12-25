@@ -48,11 +48,28 @@ XML = """<node>
 </interface></node>"""
 
 
+ACTIONS = {8: 'Automatic', 9: 'Steady', 12: 'Performance', 13: 'Cooler Boost'}
+
+
 class Tray:
     labels = ('CPU   ·   Offline', 'GPU   ·   Offline', 'Mode   ·   Offline')
 
     quiet_checked = quiet_enabled = False
-    quiet_action = history_action = None
+    quiet_action = history_action = profile_action = None
+    current = None
+    enabled = frozenset()
+
+    def action_props(self, key):
+        name = ACTIONS[key]
+        return {'toggle-type': V('s','checkmark'),
+                'toggle-state': V('i',int(self.current == name)),
+                'enabled': V('b',name in self.enabled)}
+
+    def set_profiles(self, current, enabled):
+        previous = {key:self.action_props(key) for key in ACTIONS}
+        self.current, self.enabled = current, frozenset(enabled)
+        self.notify([(key,self.action_props(key)) for key in ACTIONS
+                     if previous[key] != self.action_props(key)])
 
     def quiet_props(self):
         return {'toggle-type': V('s', 'checkmark'),
@@ -88,7 +105,8 @@ class Tray:
                 # The desktop bus may have closed during shutdown.
                 pass
 
-    def __init__(self, present, availability, quit_app, quiet_action=None, history_action=None):
+    def __init__(self, present, availability, quit_app, quiet_action=None, history_action=None, profile_action=None):
+        self.profile_action = profile_action
         self.quiet_action = quiet_action
         self.history_action = history_action
         self.quit_app = quit_app
@@ -143,14 +161,18 @@ class Tray:
         root = {'children-display': V('s','submenu')}
         entries = {}
         for key, title in ((5, self.labels[2]), (3, self.labels[0]), (4, self.labels[1]),
-                           (10, None), (6, 'Quiet mode'), (1, 'Show DragonBreath'),
-                           (7, 'Run history'), (11, None), (2, 'Quit DragonBreath')):
+                           (10, None), (8, 'Automatic'), (6, 'Quiet mode'),
+                           (9, 'Steady'), (12, 'Performance'), (13, 'Cooler Boost · 60 s'),
+                           (11, None), (7, 'Run history'), (1, 'Show DragonBreath'),
+                           (2, 'Quit DragonBreath')):
             if title is None:
                 entries[key] = {'type': V('s', 'separator')}
             else:
                 entries[key] = {'label': V('s', title), 'visible': V('b', True),
                                 'enabled': V('b', key in (1, 2, 7))}
         entries[6].update(self.quiet_props())
+        for key in ACTIONS:
+            entries[key].update(self.action_props(key))
         props = {0:root, **entries}
         quit_requested = False
         if interface == ITEM:
@@ -172,7 +194,11 @@ class Tray:
                 self.present()
             elif 7 in clicked and self.history_action:
                 self.history_action()
-            elif 6 in clicked and self.quiet_enabled and self.quiet_action:
+            elif len(clicked) == 1 and clicked.intersection(ACTIONS) and self.profile_action:
+                name = ACTIONS[next(iter(clicked))]
+                if name in self.enabled:
+                    self.profile_action(name)
+            elif clicked == {6} and self.quiet_enabled and self.quiet_action:
                 # The frontend rechecks the live session and asks for confirmation.
                 self.quiet_action(self.quiet_checked)
             if method=='EventGroup':

@@ -22,7 +22,7 @@ from plots import adjust, drag_values, draw_curve, draw_history, hit_test
 from preferences import Preferences, atomic_output
 from diagnostics import csv_snapshot, write_csv, checked, display
 from tray import Tray
-from run_stats import IntelPackage, RunHistory
+from run_stats import END_LABELS, IntelPackage, RunHistory
 from sleep_guard import SleepGuard
 from power_status import PowerStatus
 from version import VERSION
@@ -43,9 +43,9 @@ CSS=b"""
 .gl-tab {padding: 4px 10px;}
 .gl-wrap {padding: 7px 10px; border-radius: 9px; background: alpha(@window_fg_color,0.055);}
 """
-PROFILES={'Quiet':[list(core.QUIET_CPU),list(core.GPU)],
-          'Steady':[[40,40,47,54,61,68,75],list(core.GPU)],
-          'Performance':[[42,49,56,65,75,86,100],[53,57,65,72,80,90,100]]}
+PROFILES={'Quiet':[list(core.QUIET_CPU),list(core.GPU)]}
+PROFILES.update({name: [list(cpu),list(gpu)] for name,(cpu,gpu) in core.FIXED_PRESETS.items()})
+
 def box(vertical=False,space=8,styles=()):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
                    spacing=space,css_classes=list(styles))
@@ -91,11 +91,23 @@ class DragonBreath(Adw.Application):
         self.hover=None
         self.focus_step=0
         self.selected=0
-        self.adaptive=True
-        self.allow_stop=True
-        self.disable_turbo=True
-        self.switching_quiet=False
-        self.values=[list(core.QUIET_CPU),list(core.GPU)]
+        self.handoff=None
+        self.settings_ok=True
+        try:
+            name,self.allow_stop,self.disable_turbo=self.prefs.choices()
+            if name not in PROFILES:
+                pair=self.prefs.load().get(name)
+                if pair:
+                    self.saved_profile=(name,pair)
+                else:
+                    name='Quiet'
+        except (OSError,ValueError,RecursionError):
+            self.settings_ok=False
+            name,self.allow_stop,self.disable_turbo='Quiet',True,True
+        self.chosen=name
+        self.adaptive=name=='Quiet'
+        pair=self.saved_profile[1] if self.saved_profile else PROFILES[name]
+        self.values=[row[:] for row in pair]
         self.last=0
 
     def do_activate(self):
@@ -248,7 +260,8 @@ class DragonBreath(Adw.Application):
         self.quiet_settings=add(box(),self.stop_toggle,self.turbo_toggle)
         details=add(box(),self.description,self.precise)
         self.editor=add(box(True,4,('card','gl-card')),row,details,self.quiet_settings,self.plot,self.knobs)
-        self.boost=button('Cooler Boost · 60 s',lambda:self.ask('boost'))
+        self.boost=button('Cooler Boost · 60 s',lambda:self.request_switch('Cooler Boost')
+                          if self.can_switch() else self.ask('boost'))
         self.restore=button('Restore original',lambda:self.command('restore'))
         self.trial=button('Test 30 s',lambda:self.ask('test'),'gl-action')
         self.apply=button('Apply profile',lambda:self.ask('apply'),'suggested-action')
@@ -300,7 +313,7 @@ class DragonBreath(Adw.Application):
             self.message.set_text('Connect to read fan speeds. Ubuntu will ask for administrator authentication.')
             try:
                 self.tray=Tray(self.present_window,self.tray_status,self.quit_app,
-                               self.toggle_quiet,self.tray_history)
+                               self.toggle_quiet,self.tray_history,self.tray_profile)
                 if self.awaiting_tray:
                     GLib.timeout_add(10000,self.tray_timeout)
             except (GLib.Error,ValueError,TypeError) as err:
@@ -366,7 +379,7 @@ class DragonBreath(Adw.Application):
             return self.saved_profile[0]
         if self.values==[list(core.CPU),list(core.GPU)]:
             return 'Stored'
-        return next((k for k,v in PROFILES.items() if v==self.values),'Custom')
+        return self.fixed_preset() or 'Custom'
 
     def export_run(self,run):
         if self.export_dialog is not None:
@@ -491,6 +504,10 @@ class DragonBreath(Adw.Application):
             text.set_text(run.trace_text())
         title.set_text(('Live · ' if run is self.runs.current else '')+run.heading())
         stamp=f"{run.started[:19].replace('T',' ')}   ·   {run.samples:,} samples"
+        if run.app_version:
+            stamp+='   ·   v'+run.app_version
+        if run.end_reason:
+            stamp+='   ·   '+END_LABELS[run.end_reason]
         if run.diagnostics and run.diagnostics.recent:
             context=run.diagnostics.recent[-1].power_text()
             if context:
@@ -532,7 +549,8 @@ class DragonBreath(Adw.Application):
         self.knobs.set_visible(button.get_active())
 
     def editable(self):
-        return not (self.waiting or self.leaving or self.tray_auth or (self.sample or {}).get('active'))
+        return not (self.waiting or self.leaving or self.tray_auth or self.handoff
+                    or self.closing or self.force_exit or (self.sample or {}).get('active'))
 
     def hit(self,x,y):
         return hit_test(self.plot.get_width(),self.plot.get_height(),self.values[self.selected],x,y)
@@ -626,7 +644,7 @@ class DragonBreath(Adw.Application):
             self.awaiting_tray=False
         else:
             if self.return_to_tray:
-                self.switching_quiet=False
+                self.handoff=None
             self.cancel_tray_request()
             if not self.awaiting_tray and not self.closing and not self.win.get_visible():
                 self.present_window()
@@ -637,38 +655,95 @@ class DragonBreath(Adw.Application):
         self.tray_auth=None
         self.return_to_tray=False
 
-    def quiet_options(self):
+    def active_profile(self):
         sample=self.sample or {}
-        checked=sample.get('active')=='apply' and 'quiet_floor' in sample
+        if sample.get('active')=='apply':
+            return 'Quiet' if 'quiet_floor' in sample else self.fixed_preset() or 'Custom'
+        if sample.get('active')=='boost':
+            return 'Cooler Boost'
+        if (not sample.get('active') and not sample.get('pending') and sample.get('original')
+                and sample.get('mode')==core.AUTO and not sample.get('boost')):
+            return 'Automatic'
+        return None
+
+    def tray_choices(self):
+        s=self.sample or {}
         if (self.demo or not self.tray_ready or self.closing or self.force_exit or self.leaving
-                or self.waiting or self.drag or self.switching_quiet or self.tray_prompt
-                or self.tray_auth or sample.get('pending') or sample.get('warning')):
-            return checked,False
-        if not self.proc:
-            return False,True
-        if not sample or sample.get('boost'):
-            return checked,False
-        if checked:
-            return True,self.control
-        if sample.get('active'):
-            return False,self.can_switch_to_quiet()
-        return False,bool(sample.get('original') and sample.get('mode')==core.AUTO
-                          and 10<=sample['cpu']<70 and 10<=sample['gpu']<65)
+                or self.waiting or self.drag or self.handoff or self.tray_prompt
+                or self.tray_auth or s.get('pending')):
+            return set()
+        choices=set()
+        if self.control and self.proc and s.get('active'):
+            choices.add('Automatic')
+        if s.get('warning') or s.get('boost'):
+            return choices
+        if not self.proc or self.can_switch() or self.ready_to_start():
+            choices.update((*PROFILES,'Cooler Boost'))
+            choices.discard(self.active_profile())
+        return choices
+
+    def quiet_options(self):
+        checked=self.active_profile()=='Quiet'
+        sample=self.sample or {}
+        enabled=('Automatic' if checked else 'Quiet') in self.tray_choices()
+        return checked,enabled and not (sample.get('warning') or sample.get('boost'))
 
     def update_tray_quiet(self):
         if self.tray:
             self.tray.set_quiet(*self.quiet_options())
+            self.tray.set_profiles(self.active_profile(),self.tray_choices())
 
     def toggle_quiet(self,checked):
-        # A session bus event may open a dialog, never authorize a hardware change.
-        if self.quiet_options()!=(checked,True):
-            return
-        hidden=not self.win.get_visible()
-        self.present_window()
+        if self.quiet_options()==(checked,True):
+            self.tray_profile('Automatic' if checked else 'Quiet')
+
+    def tray_profile(self,target):
+        if target in self.tray_choices():
+            self.request_switch(target,from_tray=True)
+
+    def request_switch(self,target,from_tray=False):
+        # Only the confirmation can authorize an exact action. Recheck the
+        # helper, run and options again when the dialog returns.
+        hidden=from_tray and not self.win.get_visible()
+        if from_tray:
+            self.present_window()
         process=self.proc
-        switching=self.can_switch_to_quiet()
-        stop=self.allow_stop
-        disable=self.disable_turbo
+        run=self.runs.current
+        settings=(self.allow_stop,self.disable_turbo)
+        switching=self.can_switch()
+        op=self.target_operation(target)
+        name=target[0] if isinstance(target,tuple) else target
+        if target=='Quiet':
+            name='Quiet with fan stop' if self.allow_stop else 'continuous Quiet'
+        if target=='Automatic':
+            title='Restore Automatic?'
+            body='End the current run and restore the original settings.'
+            action='Restore Automatic'
+        else:
+            body='First restore and verify Automatic. ' if switching else ''
+            if not self.control:
+                body+='Ubuntu will request administrator access. '
+            if op=='test':
+                title='Test '+name+' for 30 seconds?'
+                body+='Stay at idle during the trial. After a successful test, choose Apply profile.'
+                action='Test 30 s'
+            elif op=='boost':
+                title='Run Cooler Boost for 60 seconds?'
+                body+='This returns to Automatic when the timer ends.'
+                action='Start boost'
+            elif op=='check':
+                title='Check '+name+' before switching?'
+                body+='Check previous trials first. Confirm the test or application separately.'
+                action='Check profile'
+            else:
+                title='Apply '+name+'?'
+                body+='The profile can keep running in the tray.'
+                action='Apply profile'
+            body+=' Stay nearby and check fan rotation. Restore before sleep or shutdown.'
+            if target=='Quiet':
+                body+=self.turbo_detail()
+            elif self.active_profile()=='Quiet':
+                body+=' Ending Quiet also restores the previous Turbo setting.'
         token=self.tray_prompt=object()
         self.update_tray_quiet()
 
@@ -678,46 +753,33 @@ class DragonBreath(Adw.Application):
             self.tray_prompt=None
             self.update_tray_quiet()
             if not accepted:
-                if hidden and self.quiet_options()==(checked,True):
+                if hidden:
                     self.minimize()
                 return
-            if (self.proc is not process or self.quiet_options()!=(checked,True)
-                    or self.can_switch_to_quiet()!=switching or self.allow_stop!=stop
-                    or self.disable_turbo!=disable):
+            if (self.proc is not process or self.runs.current is not run
+                    or self.can_switch()!=switching or self.target_operation(target)!=op
+                    or settings!=(self.allow_stop,self.disable_turbo)
+                    or (from_tray and target not in self.tray_choices())
+                    or (not from_tray and not switching)):
                 self.message.set_text('Session changed. Check the current mode before trying again.')
                 return
-            if checked:
+            if target=='Automatic':
                 if hidden:
                     self.end_control('hide')
                 else:
                     self.command('restore')
                 return
-            self.return_to_tray=hidden
+            self.return_to_tray=hidden and op=='apply'
             if switching:
-                self.switch_to_quiet()
+                self.begin_switch(target,op)
             elif self.control:
-                self.preset('Quiet')
-                self.command('apply')
+                self.start_target(target,op)
             else:
                 self.launch(True)
                 if self.proc:
-                    # Only the first fresh sample of this authorized helper may apply.
-                    self.tray_auth=(self.proc,stop,disable,core.clock(),time.monotonic())
+                    self.tray_auth=(self.proc,target,op,settings,core.clock(),time.monotonic())
                     self.refresh()
 
-        if checked:
-            title='Turn off Quiet?'
-            body='End this run and restore Automatic fan control.'
-            action='Restore Automatic'
-        else:
-            title='Apply Quiet with fan stop?' if stop else 'Apply continuous Quiet?'
-            body=('Restore and verify Automatic before switching. ' if switching else '')
-            if not self.control:
-                body+='Ubuntu will request administrator access. '
-            body+=('Quiet uses experimental controller writes and keeps running in the tray. '
-                   'Close other fan tools. Stay nearby and check rotation. Restore before sleep or shutdown.')
-            body+=self.turbo_detail()
-            action='Apply Quiet'
         self.confirm(title,body,action,lambda:respond(True),lambda:respond(False))
 
     def can_hide_applied(self):
@@ -744,7 +806,7 @@ class DragonBreath(Adw.Application):
 
     def end_control(self,finish):
         self.cancel_tray_request()
-        self.switching_quiet=False
+        self.handoff=None
         self.leaving=finish
         self.win.set_sensitive(False)
         self.message.set_text('Ending manual control and checking the controller…')
@@ -793,24 +855,33 @@ class DragonBreath(Adw.Application):
         status=label('','gl-note')
         status.set_wrap(True)
         def save():
+            if not self.editable():
+                status.set_text('End the active run before saving edits.')
+                return
             if self.policy()!='fixed':
                 status.set_text('Quiet is built in. Only fixed curves can be saved here.')
                 return
             try:
-                self.prefs.save(name.get_text().strip(),self.values)
+                key=name.get_text().strip()
+                self.prefs.save(key,self.values)
+                self.select_target((key,[row[:] for row in self.values]))
             except (OSError,ValueError) as err:
                 status.set_text(str(err))
                 return
             d.close()
         def load(key):
-            self.adaptive=False
-            self.values=[row[:] for row in saved[key]]
-            self.saved_profile=(key,saved[key])
-            self.sync()
             d.close()
+            target=(key,saved[key])
+            if self.editable():
+                self.select_target(target)
+            elif self.can_switch():
+                self.request_switch(target)
         def remove(key):
             try:
                 self.prefs.remove(key)
+                if self.chosen==key:
+                    self.chosen='Quiet'
+                    self.remember_choice()
             except (OSError,ValueError) as err:
                 self.info('Profile unchanged',str(err))
         def delete(key):
@@ -831,14 +902,23 @@ class DragonBreath(Adw.Application):
         d.set_extra_child(pane)
         self.show_alert(d)
 
+    def remember_choice(self):
+        if self.settings_ok:
+            try:
+                self.prefs.remember(self.chosen,self.allow_stop,self.disable_turbo)
+            except (OSError,ValueError):
+                self.settings_ok=False
+
     def stop_changed(self,widget):
         if self.editable():
             self.allow_stop=widget.get_active()
+            self.remember_choice()
             self.refresh()
 
     def turbo_changed(self,widget):
         if self.editable():
             self.disable_turbo=widget.get_active()
+            self.remember_choice()
             self.refresh()
 
     def turbo_detail(self):
@@ -899,44 +979,84 @@ class DragonBreath(Adw.Application):
             self.selected=i
             self.sync()
 
-    def can_switch_to_quiet(self):
+    def ready_to_start(self):
         s=self.sample or {}
-        return bool(self.proc and self.control and self.policy()=='fixed' and
-                    s.get('active')=='apply' and not (self.waiting or self.leaving or
-                    self.closing or self.force_exit or s.get('warning') or s.get('pending'))
+        return bool(s.get('original') and s.get('mode')==core.AUTO and not s.get('active')
+                    and not s.get('boost') and not s.get('pending') and not s.get('warning')
+                    and 10<=s['cpu']<70 and 10<=s['gpu']<65)
+
+    def can_switch(self):
+        s=self.sample or {}
+        return bool(self.proc and self.control and s.get('active')=='apply'
+                    and not (self.waiting or self.leaving or self.closing or self.force_exit
+                             or self.handoff or s.get('warning') or s.get('pending'))
                     and s.get('mode')==core.ADV and not s.get('boost')
                     and 10<=s['cpu']<70 and 10<=s['gpu']<65)
 
-    def switch_to_quiet(self):
-        if self.can_switch_to_quiet():
-            self.switching_quiet=True
+    def fixed_preset(self):
+        if (not self.saved_profile and self.chosen in core.FIXED_PRESETS
+                and self.values==PROFILES[self.chosen]):
+            return self.chosen
+        return None
+
+    def target_operation(self,target):
+        if target=='Automatic':
+            return 'restore'
+        if target=='Cooler Boost':
+            return 'boost'
+        if target=='Quiet':
+            return 'apply'
+        if not self.sample:
+            return 'check'
+        if isinstance(target,tuple):
+            pair=target[1]
+        else:
+            if target in self.sample.get('validated',[]):
+                return 'apply'
+            pair=PROFILES[target]
+        return ('apply' if self.sample.get('approved')==pair and
+                self.sample.get('approved_policy')=='fixed' else 'test')
+
+    def select_target(self,target):
+        self.drag=None
+        self.saved_profile=target if isinstance(target,tuple) else None
+        self.chosen,pair=target if self.saved_profile else (target,PROFILES[target])
+        self.adaptive=target=='Quiet'
+        self.values=[row[:] for row in pair]
+        self.remember_choice()
+        self.sync()
+
+    def begin_switch(self,target,op):
+        if self.can_switch():
+            self.handoff=(target,op)
             self.command('restore')
 
-    def preset(self,name):
-        if not self.editable():
-            if name=='Quiet' and self.can_switch_to_quiet():
-                target='Quiet with fan stop' if self.allow_stop else 'continuous Quiet'
-                self.confirm('Switch to '+target+'?',
-                    'DragonBreath will restore Automatic, verify the original settings and '
-                    'apply Quiet without a trial. Stay nearby and check fan rotation.'+self.turbo_detail(),
-                    'Switch to Quiet',self.switch_to_quiet)
+    def start_target(self,target,op):
+        if (not self.control or not self.editable() or not self.ready_to_start()
+                or op!=self.target_operation(target) or op not in ('test','apply','boost')):
+            self.return_to_tray=False
+            self.message.set_text('Switch stopped. Verify the readings and choose the profile again.')
             return
-        self.saved_profile=None
-        self.drag=None
-        self.adaptive=name=='Quiet'
-        self.values=[x[:] for x in PROFILES[name]]
-        self.sync()
+        if op!='boost':
+            self.select_target(target)
+        self.command(op)
+
+    def preset(self,name):
+        if self.editable():
+            self.select_target(name)
+        elif self.can_switch() and name!=self.active_profile():
+            self.request_switch(name)
 
     def refresh(self):
         s=self.sample or {}
         active=s.get('active')
         self.update_tray_quiet()
-        preset=next((k for k,v in PROFILES.items() if v==self.values),'Custom')
+        preset='Quiet' if self.policy()!='fixed' else self.fixed_preset() or 'Custom'
         if self.values==[list(core.CPU),list(core.GPU)]:
             preset='Stored'
-        switch_ready=self.can_switch_to_quiet()
+        switch_ready=self.can_switch()
         for b in self.presets:
-            b.set_sensitive(self.editable() or (switch_ready and b.get_label()=='Quiet'))
+            b.set_sensitive(self.editable() or (switch_ready and b.get_label()!=self.active_profile()))
             if b.get_label()==preset:
                 b.add_css_class('suggested-action')
             else:
@@ -946,7 +1066,8 @@ class DragonBreath(Adw.Application):
         self.stop_toggle.set_visible(self.policy()!='fixed')
         self.turbo_toggle.set_sensitive(self.editable() and not self.drag)
         self.stop_toggle.set_sensitive(self.editable() and not self.drag)
-        self.description.set_text(preset+'   ·   '+{
+        caption=self.profile_name() if preset in ('Custom','Stored') else preset
+        self.description.set_text(caption+'   ·   '+{
             'Quiet':('46–50 °C for 3 s · 31% running · Stop after cooling to 41 °C' if fan_stop else
                      '31% at idle after a 40% start · Higher speeds above 50 °C · GPU curve unchanged.'),
             'Stored':'Fixed factory curves. Select Quiet for adaptive timing.',
@@ -965,14 +1086,15 @@ class DragonBreath(Adw.Application):
         self.calibrate.set_tooltip_text('Enable controls in Automatic with both chips below 45 °C. Tests CPU idle RPM only.')
         trial_ready=ready and (not fan_stop or (s['cpu']<core.START_TEMP and s['gpu']<45))
         self.trial.set_sensitive(trial_ready)
-        self.boost.set_sensitive(ready)
+        self.boost.set_sensitive(ready or switch_ready)
         approved=s.get('approved')==self.values and s.get('approved_policy')==self.policy()
+        approved=approved or self.fixed_preset() in s.get('validated',[])
         direct=self.policy() in ('quiet','quiet-stop')
         self.apply.set_sensitive(bool(ready and (direct or approved)))
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
         self.restore.set_label({'test':'Cancel trial','boost':'Stop boost','calibrate':'Stop and restore'}.get(active,'Restore original'))
         self.choose.set_sensitive(self.editable() or switch_ready)
-        self.library.set_sensitive(not active and not self.waiting)
+        self.library.set_sensitive(self.editable() or switch_ready)
         self.hidebtn.set_sensitive((not self.control and (not self.proc or self.sample is not None)) or self.can_hide_applied())
         self.hidebtn.set_tooltip_text('Keep the applied profile and recording active in the tray'
                                      if self.control else 'Minimize monitoring to the system tray')
@@ -988,7 +1110,7 @@ class DragonBreath(Adw.Application):
             hint=('Optional Quiet trial. Cancel to restore Automatic.' if direct else
                   'Let the trial finish and return to Automatic to unlock Apply.')
         elif active=='apply' and self.tray_ready:
-            hint='× keeps this profile in the tray. Restore before sleep or shutdown.'
+            hint='Choose another profile to switch. × keeps this run in the tray. Restore before sleep.'
         elif active:
             hint='Restore original settings before sleep or shutdown.'
         elif ready and direct:
@@ -1003,6 +1125,8 @@ class DragonBreath(Adw.Application):
             hint='Editing or loading switches to fixed curves. Only Quiet supports 31%.'
         else:
             hint='Drag points up or down. Test both curves before applying.'
+        if not self.settings_ok:
+            hint='Preferences unavailable. Changes last only for this session.'
         self.hint.set_text(('Simulation only. No hardware access.  ' if self.demo else '')+hint)
 
     def confirm(self,title,body,ok,callback,cancel=None):
@@ -1090,6 +1214,8 @@ class DragonBreath(Adw.Application):
         detail=('Simulation only.' if self.demo else
              'This changes the embedded controller. Stay nearby and stop if cooling behaves unexpectedly. '
              'Restoration after an interruption cannot be guaranteed.')
+        if op=='test' and self.fixed_preset() in (self.sample or {}).get('validated',[]):
+            detail+='\n\nRetesting clears the saved result for this preset until the trial succeeds.'
         if op!='boost' and self.policy()=='quiet-stop':
             msg='Test Quiet with fan stop?' if op=='test' else 'Apply Quiet with fan stop?'
             detail+='\n\n'+('Stay idle for two minutes. The test waits for zero RPM, requests a direct 31% start, '
@@ -1118,7 +1244,7 @@ class DragonBreath(Adw.Application):
         if not self.demo and self.power is None:
             self.power=PowerStatus()
         self.tray_auth=None
-        self.switching_quiet=False
+        self.handoff=None
         old=self.proc
         self.proc=None
         self.sample=None
@@ -1157,15 +1283,16 @@ class DragonBreath(Adw.Application):
 
     def ended(self,p,msg):
         if p is self.proc:
-            self.disconnect(msg or 'Session ended. Reconnect to check the controller.')
+            self.disconnect(msg or 'Session ended. Reconnect to check the controller.',
+                            'controller_fault' if p.returncode==1 else 'interrupted')
 
-    def disconnect(self,msg):
+    def disconnect(self,msg,reason='interrupted'):
         self.cancel_tray_request()
-        self.switching_quiet=False
+        self.handoff=None
         if self.proc:
             self.proc.stdin.close()
         self.guard.release()
-        self.runs.finish(interrupted=True)
+        self.runs.finish(interrupted=True,reason=reason)
         self.update_runs({})
         if self.run_window and self.run_window.get_visible():
             self.fill_runs()
@@ -1200,6 +1327,8 @@ class DragonBreath(Adw.Application):
         req={'op':op}
         if op in ('test','apply'):
             req.update(cpu=self.values[0],gpu=self.values[1],policy=self.policy())
+            if self.fixed_preset():
+                req['preset']=self.fixed_preset()
             if self.policy()!='fixed':
                 req['disable_turbo']=self.disable_turbo
         try:
@@ -1230,7 +1359,7 @@ class DragonBreath(Adw.Application):
         self.sample=s
         # A queued read can arrive after Apply has been sent but before its reply.
         self.waiting=any(op!='read' for op in self.requests)
-        if not s['active'] and not self.waiting:
+        if not s['active'] and not self.waiting and not self.handoff:
             self.guard.release()
         package=self.intel.read() if self.intel else None
         intel = [] if package is None else [f'Package {package} °C']
@@ -1241,7 +1370,17 @@ class DragonBreath(Adw.Application):
         self.intel_label.set_text(' · '.join(intel))
         # Only the recording receives desktop power metadata. Leave helper data intact.
         power=self.power.snapshot() if self.power and s['active'] else {}
-        self.update_runs(dict(s,intel=package,**power))
+        reason=s.get('end_reason')
+        if not reason and old_active and not s['active']:
+            if finish:
+                reason={'sleep':'sleep','exit':'quit','hide':'window_closed'}.get(finish)
+                if finish=='hide' and old_active=='apply':
+                    reason='manual_restore'
+            elif reply=='restore':
+                reason='profile_switch' if self.handoff else 'manual_restore'
+            else:
+                reason='controller_fault' if old_active=='apply' else 'completed'
+        self.update_runs(dict(s,intel=package,end_reason=reason,**power))
         if old_floor!=s.get('quiet_floor'):
             self.sync()
         for i,(t,r,plot) in enumerate(self.metrics):
@@ -1294,7 +1433,7 @@ class DragonBreath(Adw.Application):
             elif not self.control:
                 info='Read-only monitoring. Enable controls to run a trial.'
             else:
-                info='Apply Quiet directly or test a fixed profile before applying.'
+                info='Choose a profile. Test new fixed curves before applying.'
         if s['active'] and not self.demo and self.guard.fd is None:
             info+=' Sleep safeguard unavailable. Restore manually before sleep.'
         self.message.set_text(s.get('warning') or info)
@@ -1304,42 +1443,41 @@ class DragonBreath(Adw.Application):
         elif finish=='hide':
             self.minimize()
         elif self.tray_auth:
-            authorized,stop,disable,started,awake=self.tray_auth
+            authorized,target,op,settings,started,awake=self.tray_auth
             self.tray_auth=None
             elapsed=core.clock()-started
             slept=elapsed-(time.monotonic()-awake)
-            if (elapsed<90 and slept<0.5 and reply=='read' and p is authorized and self.control and self.allow_stop==stop
-                    and self.disable_turbo==disable
-                    and self.quiet_options()==(False,True) and not s['active']):
-                self.preset('Quiet')
-                self.command('apply')
+            if (elapsed<90 and slept<0.5 and reply=='read' and p is authorized and self.control
+                    and settings==(self.allow_stop,self.disable_turbo)
+                    and target in self.tray_choices() and not s['active']):
+                if op=='check':
+                    self.refresh()
+                    self.request_switch(target,from_tray=True)
+                else:
+                    self.start_target(target,op)
             else:
                 self.return_to_tray=False
                 self.refresh()
                 if not (s.get('pending') or s.get('warning') or s.get('notice')):
-                    self.message.set_text('Quiet was not applied. Check the readings and try again.')
+                    self.message.set_text('Profile not applied. Check the readings and try again.')
         elif reply=='apply' and self.return_to_tray:
             self.return_to_tray=False
-            if self.can_hide_applied() and 'quiet_floor' in s:
+            if self.can_hide_applied():
                 self.minimize()
-        elif self.switching_quiet:
-            # Only an acknowledged restore of our active run can start Quiet.
-            # An unrelated read, failure or sleep transition must never apply it.
+        elif self.handoff:
             if reply=='restore':
-                self.switching_quiet=False
-                if (s.get('restored_application') and self.control and self.editable()
-                        and s['original'] and not s['pending'] and s['mode']==core.AUTO
-                        and not s['boost'] and 10<=s['cpu']<70 and 10<=s['gpu']<65):
-                    self.preset('Quiet')
-                    self.command('apply')
-                elif s.get('restored_application'):
-                    self.message.set_text('Quiet was not applied. Check temperatures and Automatic mode.')
+                target,op=self.handoff
+                self.handoff=None
+                if s.get('restored_application'):
+                    self.start_target(target,op)
+                else:
+                    self.return_to_tray=False
+                self.refresh()
             elif s['active']!='apply' or s.get('warning'):
-                self.switching_quiet=False
-
-            if not self.switching_quiet and not self.waiting:
+                self.handoff=None
                 self.return_to_tray=False
-                self.update_tray_quiet()
+            if not self.handoff and not self.waiting and not s['active']:
+                self.guard.release()
 
     def poll(self):
         if self.proc and self.sample and not self.waiting:
@@ -1377,7 +1515,7 @@ class DragonBreath(Adw.Application):
             return True
         self.closing=True
         self.guard.release()
-        self.runs.finish()
+        self.runs.finish(reason='quit')
         if self.tray:
             self.tray.close()
         if self.proc:

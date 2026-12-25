@@ -34,7 +34,7 @@ class CloseTests(unittest.TestCase):
         import tempfile
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        ctx=patch.dict('os.environ', XDG_STATE_HOME=tmp.name)
+        ctx=patch.dict('os.environ', XDG_STATE_HOME=tmp.name, XDG_CONFIG_HOME=tmp.name)
         ctx.start()
         self.addCleanup(ctx.stop)
         intel=patch.object(gui,'IntelPackage')
@@ -175,7 +175,7 @@ class CloseTests(unittest.TestCase):
         self.assertEqual(a.policy(),'fixed')
         a.stop_toggle.set_visible.assert_called_with(False)
 
-    def test_continuous_choice_lasts_until_new_launch(self):
+    def test_continuous_choice_persists_without_applying(self):
         a=self.a
         a.win=None
         with patch.object(gui,'Tray'):
@@ -194,8 +194,9 @@ class CloseTests(unittest.TestCase):
         self.assertEqual(a.profile_name(),'Quiet · Continuous')
         self.assertEqual(a.trial_label(),'Test 90 s')
         fresh=gui.DragonBreath(False)
-        self.assertEqual(fresh.policy(),'quiet-stop')
-        self.assertEqual(fresh.trial_label(),'Test 2 min')
+        self.assertEqual(fresh.policy(),'quiet')
+        self.assertEqual(fresh.trial_label(),'Test 90 s')
+        self.assertIsNone(fresh.proc)
 
     def test_quiet_editor_and_trial_identity(self):
         a=self.a
@@ -474,7 +475,7 @@ class CloseTests(unittest.TestCase):
         a,s=self.fixed_applied()
         a.preset('Quiet')
         a.proc.stdin.write.assert_not_called()
-        a.confirm.call_args.args[-1]()
+        a.confirm.call_args.args[3]()
         a.proc.stdin.write.assert_called_once_with(b'{"op": "restore"}\n')
         a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True,
                               restored_application=True))
@@ -490,18 +491,18 @@ class CloseTests(unittest.TestCase):
                        dict(pending=True),dict(original=False),dict(boost=True)):
             a.receive(a.proc,s)
             a.proc.stdin.write.reset_mock()
-            a.switch_to_quiet()
+            a.begin_switch('Quiet','apply')
             result=dict(s,active='',mode=gui.core.AUTO,original=True,restored_application=True)
             result.update(change)
             a.receive(a.proc,result)
-            self.assertFalse(a.switching_quiet)
+            self.assertFalse(a.handoff)
             a.proc.stdin.write.assert_called_once_with(b'{"op": "restore"}\n')
 
     def test_switch_ignores_stale_confirmation_and_trials(self):
         a,s=self.fixed_applied()
         a.preset('Quiet')
         a.receive(a.proc,dict(s,cpu=70))
-        a.confirm.call_args.args[-1]()
+        a.confirm.call_args.args[3]()
         a.confirm.reset_mock()
         for kind in ('test','calibrate','boost'):
             a.sample=dict(s,active=kind)
@@ -588,7 +589,7 @@ class CloseTests(unittest.TestCase):
         a.confirm.call_args.args[3]()
         self.assertIsNone(a.proc)
 
-    def test_turbo_opt_out_is_session_only_and_fixed_profiles_omit_it(self):
+    def test_turbo_opt_out_persists_and_fixed_profiles_omit_it(self):
         import json
         a=self.a
         a.win=None
@@ -607,7 +608,10 @@ class CloseTests(unittest.TestCase):
         a.preset('Steady')
         a.command('test')
         self.assertNotIn('disable_turbo',json.loads(a.proc.stdin.write.call_args.args[0]))
-        self.assertTrue(gui.DragonBreath(False).disable_turbo)
+        fresh=gui.DragonBreath(False)
+        self.assertFalse(fresh.disable_turbo)
+        self.assertEqual(fresh.profile_name(),'Steady')
+        self.assertIsNone(fresh.proc)
 
     def test_tray_auth_hot_or_lost_never_deferred(self):
         a=self.start_hidden()

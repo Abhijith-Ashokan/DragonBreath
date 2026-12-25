@@ -3,10 +3,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 import json
 import os
+import re
 from pathlib import Path
 import time
 import uuid
 
+from version import VERSION
 from preferences import atomic_output, atomic_text
 from diagnostics import Diagnostics, Recording, RECENT
 
@@ -17,6 +19,12 @@ TRACE_LIMIT = RECENT
 TRACE_KEYS = ('cpu', 'intel', 'cr', 'gpu', 'gr', 'quiet_floor')
 CHANNELS = ('cpu', 'gpu', 'cr', 'gr')
 KINDS = {'test': 'Trial', 'apply': 'Applied', 'boost': 'Boost'}
+END_LABELS = {
+    'manual_restore':'Restored manually', 'profile_switch':'Profile switch',
+    'sleep':'Sleep', 'quit':'Quit', 'window_closed':'Window closed',
+    'completed':'Completed', 'temperature_limit':'Temperature limit',
+    'controller_fault':'Controller fault', 'interrupted':'Connection lost',
+}
 
 
 class IntelPackage:
@@ -216,6 +224,8 @@ class Run:
     diagnostics: Diagnostics | None = None
     checked_fan: FanStats | None = None
     archive: str | None = None
+    app_version: str | None = None
+    end_reason: str | None = None
 
     def __post_init__(self):
         # Runtime-only state, excluded from the history index.
@@ -271,6 +281,11 @@ class Run:
                 and type(self.seconds) is int and self.seconds >= 0
                 and type(self.interrupted) is bool and isinstance(self.ranges, dict)):
             raise ValueError('Invalid run')
+        if self.app_version is not None and (type(self.app_version) is not str
+                or not re.fullmatch(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}',self.app_version)):
+            raise ValueError('Invalid app version')
+        if self.end_reason is not None and self.end_reason not in END_LABELS:
+            raise ValueError('Invalid end reason')
         datetime.fromisoformat(self.started)
         if self.archive is not None and (not isinstance(self.archive, str)
                 or len(self.archive) != 32 or uuid.UUID(hex=self.archive).hex != self.archive
@@ -335,13 +350,13 @@ class RunHistory:
     def update(self, sample, profile):
         kind = sample.get('active')
         if self.current and self.current.kind != kind:
-            self.finish()
+            self.finish(reason=sample.get('end_reason') or ('profile_switch' if kind in KINDS else 'completed'))
         if kind not in KINDS:
             return
         if not self.current:
             self.start = time.monotonic()
             self.current = Run('Cooler Boost' if kind == 'boost' else profile,
-                               kind, datetime.now().astimezone().isoformat(timespec='seconds'))
+                               kind, datetime.now().astimezone().isoformat(timespec='seconds'), app_version=VERSION)
         elapsed = time.monotonic() - self.start
         self.current.seconds = int(elapsed)
         if self.current.fan is None:
@@ -358,11 +373,12 @@ class RunHistory:
             self.current.checked_fan.observe(dict(sample, cr=speed), ms)
             self.current._recording.append(self.current.diagnostics.recent[-1])
 
-    def finish(self, interrupted=False):
+    def finish(self, interrupted=False, reason=None):
         if not self.current:
             return
         run, self.current = self.current, None
         run.interrupted = interrupted
+        run.end_reason = reason if reason in END_LABELS else ('interrupted' if interrupted else 'completed')
         if not interrupted:
             run.seconds = int(time.monotonic() - self.start)
         self.completed.insert(0, run)

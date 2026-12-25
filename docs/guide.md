@@ -8,6 +8,17 @@
 4. Choose **Steady**. Check both tabs. **Test 30 s** asks before applying the shown curve. It selects Advanced mode for both fans. The CPU idle request is 40%, matching the first running step. The stored GPU table remains unchanged, although its behavior in Advanced can differ from Automatic. Percentages are controller requests, not measured RPM. Check that CPU RPM stabilizes, then wait for the verified return to Automatic. A successful readback cannot establish that the cooling behavior is safe under heavy load.
 5. If the result was satisfactory, **Apply profile** can reapply that exact tested pair and policy in this session. Keep it attended. **Cancel trial** ends a test early. **Restore original** ends an applied run and checks the restored bytes. Verify Automatic before sleep or shutdown. If another program or the physical switch changes modes, check the hardware state.
 
+## Switching profiles
+
+From an active profile, select another preset in the dashboard or use the tray. To switch to a saved custom pair, choose **Profiles → Load**. Confirm the named action. DragonBreath ends the old run, verifies the original EC mode and both tables, restores any owned Turbo change, then checks the new start conditions. The usual CPU below 70 °C and GPU below 65 °C limits still apply. If the switch cannot proceed, check the message and current mode. An unsuccessful handoff never starts the next profile.
+
+- **Quiet** can start without a trial. Both variants keep the v0.4.14 control logic.
+- **Steady** and **Performance** each need one successful **Test 30 s** under this version or later. A first switch offers the test only. After the trial, verify Automatic and the readings and choose **Apply profile**. An idle test checks the fan response at idle. It cannot verify cooling under sustained load.
+- The administrator helper saves a separate local result for each validated preset in `/var/lib/gl63-fans/trial-steady.json` or `trial-performance.json`. These results apply to the laptop across launches. The helper checks its own firmware ID, temperature breakpoints, trial format and exact preset curves. Tests from earlier releases, demo runs, desktop preferences and run history cannot grant this approval. Starting a new test for a preset clears its previous result. A reported fan or sensor fault during its use or recovery of an interrupted preset requires another test. If a new result cannot be saved, approval lasts for this control session only.
+- **Custom** curves always require a matching successful trial in the current helper session. Editing a curve cannot borrow a preset's saved result. Save custom curves under a name to keep them across launches.
+- **Cooler Boost** ends the old run and returns to Automatic after up to 60 seconds. It never silently reapplies the previous profile.
+- **Automatic** ends the current operation and restores the original settings. The dashboard button is **Restore original** during an applied profile.
+
 ## CPU fan calibration
 
 **Calibrate CPU** is a separate, optional diagnostic for a noisy idle fan. It uses the Advanced fan mode and only adjusts the first CPU speed entry. The GPU table, higher CPU steps and temperature breakpoints stay original. The firmware determines actual RPM. Lower requests can stall the fan or produce identical speeds.
@@ -23,11 +34,11 @@ The helper requests **40 → 37 → 34 → 31 → 28 → 25%** in order. Each st
 
 Both chip temperatures must remain valid and below 50 °C. The helper allows up to six seconds for initial rotation. Once spinning, a CPU reading outside 1,200–6,000 RPM or a drop greater than 30% from the previous median ends calibration. A baseline below 1,800 RPM, a measured range wider than 10% of the median, or a median increase greater than 10% also stops progression. The time limit is 135 seconds and a gap over three seconds between samples aborts the test when polling resumes. The helper also attempts to restore Automatic on lost communication or changed settings. These are conservative application checks, not manufacturer specifications.
 
-Calibration clears previous trial approval. Fixed profiles need a new **Test 30 s** before applying. Calibration cannot change the built-in Quiet settings or the original curves.
+Calibration clears session-only approval. Validated built-in results remain available. Calibration cannot change the built-in Quiet settings or the original curves.
 
 ## Adaptive Quiet
 
-**Quiet** starts with [Allow fan stop](#allow-fan-stop) checked. This selection alone does not change the fan settings. Switching presets or hiding the window keeps your choice until you quit DragonBreath. Both variants keep the original GPU curve. The timed Quiet trials are optional. Run the appropriate trial at idle if you have yet to check this laptop’s fan response. If the fan fails to start or stalls, restore Automatic and investigate before trying again.
+On first use, **Quiet** starts with [Allow fan stop](#allow-fan-stop) checked. This selection alone does not change the fan settings. Your choice persists across launches. Both variants keep the original GPU curve. The timed Quiet trials are optional. Run the appropriate trial at idle if you have yet to check this laptop’s fan response. If the fan fails to start or stalls, restore Automatic and investigate before trying again.
 
 - From Automatic, choose **Connect → Enable controls → Quiet → Apply profile** and confirm. For continuous airflow, uncheck **Allow fan stop** before applying.
 - From an applied fixed profile such as Steady or Performance, click **Quiet** and confirm the switch. DragonBreath first restores Automatic and verifies the original tables, then starts a new Quiet run. It checks the usual start conditions again, including CPU below 70 °C and GPU below 65 °C. If those checks fail it does not apply Quiet.
@@ -35,9 +46,9 @@ Calibration clears previous trial approval. Fixed profiles need a new **Test 30 
 
 ### Intel Turbo Boost
 
-**Disable Turbo Boost** starts checked each time you open a new instance. It applies to Quiet with and without fan stop, including a Quiet trial or a confirmed switch from the tray. Simply selecting a preset, connecting, monitoring or starting at login leaves CPU settings alone. The demo simulates the switch in memory.
+**Disable Turbo Boost** is checked by default on first use. It applies to Quiet with and without fan stop, including a Quiet trial or a confirmed switch from the tray. Simply selecting a preset, connecting, monitoring or starting at login leaves CPU settings alone. The demo simulates the switch in memory.
 
-The setting affects every application. It can reduce short power spikes during browsing and slow CPU-intensive work. To keep normal boost behaviour, uncheck the box before applying Quiet. The choice lasts for the current app session. Steady, Performance, custom curves, calibration and Cooler Boost leave the CPU setting alone. The Ubuntu power profile stays under desktop control.
+The setting affects every application. It can reduce short power spikes during browsing and slow CPU-intensive work. To keep normal boost behaviour, uncheck the box before applying Quiet. The app remembers this option. Steady, Performance, custom curves, calibration and Cooler Boost leave the CPU setting alone. The Ubuntu power profile stays under desktop control.
 
 The helper reads [Linux intel_pstate](https://docs.kernel.org/admin-guide/pm/intel_pstate.html) at `/sys/devices/system/cpu/intel_pstate/no_turbo`. If it reads 0, the helper records the boot ID before writing 1, then verifies the result. A starting value of 1 needs no write. If the switch cannot be read or changed, check the message and verify restoration. You can uncheck **Disable Turbo Boost** and apply Quiet again once Automatic is restored.
 
@@ -129,11 +140,11 @@ Presets replace the editor values for both fans. CPU and GPU tabs select which t
 
 ## Using Quiet from the tray
 
-The first rows show the active mode and CPU and GPU readings. From a disconnected login, choose **Quiet mode**, confirm which Quiet variant to apply and authenticate when Ubuntu asks. The default allows fan stop. Uncheck **Allow fan stop** in the dashboard before applying if you prefer continuous Quiet. A preview or trial leaves the tray checkmark clear. A running Quiet profile stays checked even at zero RPM.
+The first rows show the active mode, live temperatures, RPM and Turbo permission. Checkmarks track the actual mode. Open **Show DragonBreath** to review Quiet options or edit curves. **Run history** opens the recordings.
 
-When switching from an applied fixed profile, DragonBreath first restores Automatic and verifies the handoff. A trial, calibration, Cooler Boost, pending recovery or warning can disable the toggle. Open the dashboard to see the reason. A canceled or stale authorization, invalid readings or a failed handoff will not start Quiet. If the window was hidden, a successful tray change returns you to the tray.
+Choose **Automatic**, **Quiet mode**, **Steady**, **Performance** or **Cooler Boost** and confirm in DragonBreath. From a disconnected tray, the app needs administrator authorization. For Steady or Performance it checks previous trials first, then asks you to confirm the specific action. A tray click alone never grants control. See [Switching profiles](#switching-profiles).
 
-Choose **Quiet mode** again and confirm **Restore Automatic** to end the run. From the hidden tray this also returns the helper to read-only monitoring. **Run history** opens the local recordings. **Show DragonBreath** opens the dashboard without changing the profile.
+Choosing a checked **Quiet mode** restores Automatic. Confirmed applied profiles can return to the tray. Keep the dashboard visible during tests and Cooler Boost. A trial, calibration, boost, pending recovery or warning can disable switches. Open the dashboard to see the reason.
 
 ## Dragon Center button
 
@@ -148,12 +159,15 @@ This uses the desktop shortcut mechanism. DragonBreath does not grab keyboard in
 
 - With a tray host, **×** or **To tray** hides an applied profile and continues monitoring and recording. The tray menu lists the actual mode, including the Quiet variant, and the latest CPU and GPU readings. Merely selecting a preset leaves the mode unchanged. Reopen with **Show DragonBreath** or the launcher. The dashboard reopens on tray loss, connection loss, a heat warning or an unexpected end of applied control.
 - **×** during a trial, calibration or temporary boost requests restoration and waits for read-only monitoring before hiding. Without a tray, closing exits after requesting restoration. **Quit DragonBreath** or **Ctrl+Q** requests restoration and exits even when a tray is present. Use **Restore original** to end an applied run without quitting.
-- **Sleep and shutdown** interrupt the desktop polling loop. The app requests a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/) for active operations. When notified, it asks the helper to restore and drop control access before releasing the delay. The delay is time-limited and may be unavailable. Restore manually and verify Automatic before sleeping or shutting down. The open app keeps your profile selected in the editor. After wake, reconnect if needed, enable controls and apply Quiet again. Fixed profiles require a fresh trial. The helper uses a four-second input timeout and checks for gaps over five seconds using a clock that includes suspend time.
+- **Sleep and shutdown** interrupt the desktop polling loop. The app requests a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/) for active operations. When notified, it asks the helper to restore and drop control access before releasing the delay. The delay is time-limited and may be unavailable. Restore manually and verify Automatic before sleeping or shutting down. The open app keeps your profile selected in the editor. After wake, reconnect if needed, enable controls and apply Quiet again. Custom profiles require a fresh trial. Validated built-in presets remain available. The helper uses a four-second input timeout and checks for gaps over five seconds using a clock that includes suspend time.
 - **☰ → About DragonBreath** shows the version of the running app.
-- **Profiles** stores up to 40 named pairs in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles last only for that session. Loading a profile changes the editor. The helper checks the pair again before use.
+- **Profiles** stores up to 40 named pairs in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles last only for that session. The helper checks the pair again before use.
+- **Preferences** in `$XDG_CONFIG_HOME/dragonbreath/settings.json` remember your last named profile selection, fan-stop choice and Turbo checkbox. Unsaved curve edits stay in memory. A missing saved profile falls back to a Quiet preview. The app preserves unreadable settings and shows a warning. A new launch always starts disconnected.
 - **Start in tray at login** creates a desktop entry in `~/.config/autostart` or the equivalent XDG directory. The login command is `/usr/bin/dragonbreath --tray`. It stays disconnected, with no administrator prompt or fan changes. If registration fails, the dashboard appears after at most ten seconds. Opening the upgraded app once migrates the old unmodified entry. No entry is created unless you opt in.
 
 ## Run history
+
+From v0.4.15, **Run history** shows the recording version and end reason. CSV appends `app_version` and `end_reason` after the existing columns. The end reason is blank for an export captured during a run. Older recordings leave both fields blank. Completed records distinguish `manual_restore`, `profile_switch`, `sleep`, `quit`, `window_closed`, `completed`, `temperature_limit`, `controller_fault` and `interrupted`. Sleep includes system shutdown notifications. A switch entry indicates why the old run ended. Look for a new run to confirm the new profile actually started.
 
 During a trial or applied session the cards show **Run min–max** for each chip and fan. Open **Run history** from the footer or the ☰ menu to compare profile names, start times, elapsed time, sample counts, temperatures and speeds. Each application starts a new record, even when reusing the same profile. Cooler Boost gets its own entry. Automatic monitoring, calibration and edited previews stay separate.
 
