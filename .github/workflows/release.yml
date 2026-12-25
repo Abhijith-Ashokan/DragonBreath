@@ -1,0 +1,36 @@
+name: Debian release assets
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi python3-cairo gir1.2-glib-2.0 dbus-daemon desktop-file-utils
+      - name: Test release source
+        run: |
+          /usr/bin/python3 -m unittest discover -v
+          dbus-run-session -- /usr/bin/python3 check_tray.py
+          /usr/bin/python3 check_flow.py --default
+      - name: Match release tag and verify package
+        run: ./check_package.sh "$TAG"
+      - name: Attach verified package and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pkg="gl63-fans_${TAG#v}_all.deb"
+          gh release upload "$TAG" "$pkg" "$pkg.sha256" --repo "$GITHUB_REPOSITORY"

@@ -1,7 +1,7 @@
 """Reproduce the README previews with the same renderer as the GTK drawing area."""
 from pathlib import Path
 import cairo
-from controller import CPU_T,GPU_T,GPU
+from gl63_control.profiles import CPU_T,GPU_T,GPU
 from plots import draw_curve
 
 def preview(path, speeds, gpu, focus):

@@ -43,8 +43,7 @@ CSS=b"""
 .gl-tab {padding: 4px 10px;}
 .gl-wrap {padding: 7px 10px; border-radius: 9px; background: alpha(@window_fg_color,0.055);}
 """
-PROFILES={'Quiet':[list(core.QUIET_CPU),list(core.GPU)]}
-PROFILES.update({name: [list(cpu),list(gpu)] for name,(cpu,gpu) in core.FIXED_PRESETS.items()})
+PROFILES = core.profiles.editor_profiles()
 
 def box(vertical=False,space=8,styles=()):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
@@ -935,7 +934,7 @@ class DragonBreath(Adw.Application):
         return 'quiet-stop' if self.allow_stop else 'quiet'
 
     def trial_label(self):
-        return {'quiet-stop':'Test 2 min','quiet':'Test 90 s','fixed':'Test 30 s'}[self.policy()]
+        return core.profiles.definition(self.policy()).trial_label
 
     def display_row(self,i):
         floor=(self.sample or {}).get('quiet_floor')

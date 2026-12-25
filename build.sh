@@ -21,6 +21,11 @@ Description: DragonBreath fan control for MSI GL63 8RC with 16P6EMS1.104
 META
 install -m 755 dragonbreath.py controller.py "$app/"
 install -m 644 demo.py plots.py preferences.py tray.py power_status.py diagnostics.py run_stats.py sleep_guard.py version.py "$app/"
+for module in __init__ hardware policies profiles recovery sensors; do
+    install -Dm 644 "gl63_control/$module.py" "$app/gl63_control/$module.py"
+done
+install -Dm 644 COPYRIGHT "$stage/usr/share/doc/$pkg/copyright"
+install -Dm 644 LICENSE "$stage/usr/share/doc/$pkg/LICENSE"
 install -Dm 644 README.md "$stage/usr/share/doc/$pkg/README.md"
 install -Dm 644 docs/guide.md "$stage/usr/share/doc/$pkg/docs/guide.md"
 install -m 644 docs/*.png "$stage/usr/share/doc/$pkg/docs/"

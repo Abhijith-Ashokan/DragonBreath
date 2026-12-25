@@ -216,6 +216,8 @@ class SensorChecks(unittest.TestCase):
         reply, = messages
         self.restored(reply)
         self.assertIn('CPU transition periods 251/354/0',reply['fault_sample']['sensor_events'])
+        self.assertIn('Restore after CPU RPM unconfirmed before Quiet change.',
+                      reply['fault_sample']['sensor_events'])
         self.assertEqual(reply['fault_sample']['quiet_floor'], 47)
         self.assertNotIn((0x72,31), self.ec.log)
 

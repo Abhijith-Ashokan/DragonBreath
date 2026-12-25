@@ -23,8 +23,5 @@ jobs:
       - name: Offline simulator
         run: |
           /usr/bin/python3 check_flow.py --default
-      - name: Validate launcher and build package
-        run: |
-          desktop-file-validate io.github.gl63.DragonBreath.desktop
-          ./build.sh
-          dpkg-deb --info gl63-fans_*_all.deb
+      - name: Verify the isolated helper and packaged simulator
+        run: ./check_package.sh

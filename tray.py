@@ -1,5 +1,5 @@
 """Minimal StatusNotifierItem with a DBusMenu for Ubuntu's AppIndicator extension."""
-from controller import turbo_label
+from gl63_control.sensors import turbo_label
 from gi.repository import Gio, GLib
 
 WATCH = 'org.kde.StatusNotifierWatcher'

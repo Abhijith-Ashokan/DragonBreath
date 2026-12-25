@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from controller import curves
+from gl63_control.profiles import curves
 
 LEGACY_START = """[Desktop Entry]
 Type=Application

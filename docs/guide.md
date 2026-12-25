@@ -239,3 +239,21 @@ This checks the root-owned recovery record in `/var/lib/gl63-fans/restore.json`.
 If connection fails, check `modinfo ec_sys` and `sudo cat /sys/module/ec_sys/parameters/write_support` after Connect. The parameter normally reads N when idle. A missing debugfs endpoint or policy restriction can prevent operation. Do not disable system security features for this program.
 
 To uninstall, remove any DragonBreath custom keyboard shortcut, switch off **Start in tray at login**, restore and verify Automatic, quit DragonBreath and use `sudo apt remove gl63-fans`. A lock file may remain to protect recovery information.
+
+## Control modules and packaging
+
+The GUI sends JSON requests to `controller.py`. The helper owns session state, trial approvals, heartbeat checks and fault handling. Its modules are installed alongside the entry point.
+
+| Module in gl63_control | Responsibility |
+|---|---|
+| profiles.py | Built-in definitions, curve validation and trial durations. The editor receives independent copies. |
+| policies.py | Quiet timing, fan stop, rotation checks and calibration decisions. |
+| sensors.py | EC readings, temperature rechecks and agreement between tachometer readings. |
+| hardware.py | Model checks, restricted writes, readback, Intel Turbo and package power. |
+| recovery.py | Journal updates, verification of original fan settings and conditional Turbo restoration. |
+
+A failed Quiet transition records a specific known reason in Fan events. Unrecognised errors use a generic event. The final helper error goes to stderr, separately from the JSON replies.
+
+Run `/usr/bin/python3 -m unittest -q` and `./check_package.sh` from the repository root. The latter builds and extracts the package in a temporary directory, checks installed files and exercises the packaged simulator. It never requests live control.
+
+A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.4.18_all.deb.sha256`, adjusting the version for other releases.

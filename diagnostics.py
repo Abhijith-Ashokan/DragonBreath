@@ -9,7 +9,7 @@ import re
 import zlib
 from typing import NamedTuple
 
-from controller import checked, fan_rpm, turbo_label
+from gl63_control.sensors import checked, fan_rpm, turbo_label
 
 POWER_SOURCES = ('AC', 'Battery')
 POWER_PROFILES = ('power-saver', 'balanced', 'performance')

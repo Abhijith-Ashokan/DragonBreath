@@ -141,7 +141,7 @@ class Safety(unittest.TestCase):
 
     def test_gate_close(self):
         hw=object.__new__(c.Hardware)
-        with patch.object(c,'PARAM') as param, patch.object(os,'open',side_effect=OSError('no access')):
+        with patch.object(c.hardware,'PARAM') as param, patch.object(os,'open',side_effect=OSError('no access')):
             param.read_text.return_value='N'
             with self.assertRaises(OSError):
                 hw.put(0x72,40)

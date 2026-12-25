@@ -2,14 +2,20 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.17 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.18 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.17
+## New in v0.4.18
+
+The editor and helper now share profile definitions. The helper still checks every incoming curve and trial independently. Quiet timing, fan speeds, Turbo ownership and the recovery record format are unchanged. Run history and CSV now identify specific failed Quiet transition checks when available.
+
+The [control modules and packaging checks](docs/guide.md#control-modules-and-packaging) can be tested without EC access. Publishing a matching GitHub Release runs the tests and attaches the Debian package and its SHA-256 checksum.
+
+## Coasting fans in v0.4.17
 
 A CPU or GPU fan slowing to a stop can briefly report less than 400 RPM. DragonBreath now accepts matching readings in this range when the fan can stop. The existing rotation checks still apply whenever cooling is required. Quiet timing, fan curves and Turbo settings are unchanged.
 
@@ -155,7 +161,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.17_all.deb
+sudo apt install ./gl63-fans_0.4.18_all.deb
 dragonbreath --demo
 ```
 
@@ -216,3 +222,7 @@ The flow test uses stand-in widgets. The tray integration test needs a working s
 - [ISW device profiles](https://github.com/YoyPa/isw/blob/master/etc/isw.conf) and [monitoring implementation](https://github.com/YoyPa/isw/blob/master/isw)
 - [GL63 firmware discussion](https://github.com/MControlSuite/msi-ec/pull/758) and [community EC mode mapping](https://github.com/MControlSuite/msi-ec/blob/main/msi-ec.c)
 - [Linux ec_sys driver and write warning](https://codebrowser.dev/linux/linux/drivers/acpi/ec_sys.c.html)
+
+## Licence
+
+Copyright © 2026 Abhijith Ashokan. DragonBreath is licensed under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). See [COPYRIGHT](COPYRIGHT).
