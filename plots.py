@@ -84,7 +84,11 @@ def draw_curve(c,w,h,speeds,temps,gpu,dark,focus=None):
         c.rectangle(focus*w/7+4,0,w/7-8,h)
         c.fill()
     grid(c,w,[point_xy(w,h,0,v)[1] for v in (0,25,50,75,100)],ink)
-    trace(c,pts,h-FOOT,hue,TOP)
+    # Horizontal segments represent the discrete firmware steps.
+    steps = [pts[0]]
+    for previous, point in zip(pts, pts[1:]):
+        steps.extend(((point[0], previous[1]), point))
+    trace(c, steps, h-FOOT, hue, TOP)
     for i,(x,y) in enumerate(pts):
         active=i==focus
         c.set_source_rgba(*hue,.20 if active else .10)
@@ -99,7 +103,8 @@ def draw_curve(c,w,h,speeds,temps,gpu,dark,focus=None):
         c.set_source_rgb(*(hue if active else ink))
         caption(c,x,y-15,f'{speeds[i]}%',12,True)
         c.set_source_rgba(*ink,.92 if active else .72)
-        temp=f'<= {temps[0]}' if not i else f'> {temps[i-1]}'
+        # Cairo's simple text API does not fall back for missing math glyphs.
+        temp=f'Up to {temps[0]}' if not i else f'> {temps[i-1]}'
         caption(c,x,h-10,temp+' °C',11,active)
     c.restore()
 
@@ -110,7 +115,7 @@ def draw_history(c,w,h,samples,gpu,dark,temperature):
     c.save()
     hue,ink=colors(gpu,dark)
     grid(c,w,(6,h/2,h-6),ink)
-    top=100 if temperature else max(6000,max(samples,default=0))
+    top=max(60,max(samples,default=0)) if temperature else max(6000,max(samples,default=0))
     pts=[(6+(w-12)*(i+60-len(samples))/59, h-6-(h-12)*max(0,min(top,v))/top)
          for i,v in enumerate(samples)]
     trace(c,pts,h-4,hue,4)
@@ -118,4 +123,51 @@ def draw_history(c,w,h,samples,gpu,dark,temperature):
         c.set_source_rgb(*hue)
         c.arc(*pts[-1],3.5,0,2*math.pi)
         c.fill()
+    c.restore()
+
+
+def draw_series(c, w, h, data, dark, temperature, capacity=60):
+    """Two independent traces share one scale. Missing readings break the line."""
+    if w < 160 or h < 70:
+        return
+    c.save()
+    left, right, top, bottom = 60, w - 24, 12, h - 26
+    values = [value for row in data for value in row if value is not None]
+    if temperature:
+        lo = max(0, (min(values, default=30) // 10 - 1) * 10)
+        hi = max(lo + 30, (max(values, default=60) // 10 + 1) * 10)
+    else:
+        lo = 0
+        hi = max(2400, math.ceil(max(values, default=0) / 600) * 600)
+    _, ink = colors(False, dark)
+    for index in range(3):
+        y = top + index * (bottom - top) / 2
+        value = hi - index * (hi - lo) / 2
+        c.set_source_rgba(*ink, .12)
+        c.set_line_width(1)
+        c.move_to(left, y)
+        c.line_to(right, y)
+        c.stroke()
+        c.set_source_rgba(*ink, .77)
+        caption(c, 26, y, f'{value:,.0f}' + (' °C' if temperature else ''), 11)
+    ticks = min(4, capacity - 1)
+    for index in range(ticks + 1):
+        count = round((capacity-1) * (ticks-index) / ticks)
+        caption(c, left + index * (right-left)/ticks, h-9, f'-{count}' if count else 'Latest', 11)
+    for chip, row in enumerate(data):
+        hue, _ = colors(chip, dark)
+        points = []
+        for i, value in enumerate(row):
+            if value is None:
+                trace(c, points, bottom, hue, top)
+                points = []
+                continue
+            x = left + (right-left) * (i+capacity-len(row)) / (capacity-1)
+            y = bottom - (bottom-top) * (value-lo) / (hi-lo)
+            points.append((x, y))
+        trace(c, points, bottom, hue, top)
+        if points:
+            c.set_source_rgb(*hue)
+            c.arc(*points[-1], 3.5, 0, 2*math.pi)
+            c.fill()
     c.restore()

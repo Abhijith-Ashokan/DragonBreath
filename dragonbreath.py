@@ -27,37 +27,10 @@ from sleep_guard import SleepGuard
 from power_status import PowerStatus
 from version import VERSION
 
-CSS=b"""
-.gl-body {padding: 8px 14px 12px;}
-.gl-card {padding: 10px 12px;}
-.gl-kicker {font-size: 11px; font-weight: 800; letter-spacing: 1.1px;}
-.gl-number {font-size: 26px; font-weight: 750; font-feature-settings: "tnum";}
-.gl-rpm {font-size: 18px; font-weight: 650; font-feature-settings: "tnum";}
-.gl-chip {border-radius: 12px; padding: 5px 11px; background: alpha(@window_fg_color,0.08); font-weight: 600;}
-.gl-action {background: #b43445; color: white; font-weight: 700;}
-.gl-action:hover {background: #cc4656;}
-.gl-action:disabled {background: alpha(@window_fg_color,0.08);color: alpha(@window_fg_color,0.5);}
-.gl-name {font-size: 19px; font-weight: bold;}
-.gl-pct {font-weight: 650; font-feature-settings: "tnum";}
-.gl-note {font-size: 12px;}
-.gl-tab {padding: 4px 10px;}
-.gl-wrap {padding: 7px 10px; border-radius: 9px; background: alpha(@window_fg_color,0.055);}
-"""
-PROFILES = core.profiles.editor_profiles()
+from dashboard import (CSS, Dashboard, add, box, button, chart_key, highlight, label,
+                       note as small_note, run_graph, run_values, value_strip)
 
-def box(vertical=False,space=8,styles=()):
-    return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
-                   spacing=space,css_classes=list(styles))
-def label(txt='',style='',expand=False):
-    return Gtk.Label(label=txt,xalign=0,hexpand=expand,css_classes=style.split())
-def button(txt,cb,style=''):
-    w=Gtk.Button(label=txt,css_classes=style.split(),valign=Gtk.Align.CENTER)
-    w.connect('clicked',lambda *_:cb())
-    return w
-def add(container,*items):
-    for w in items:
-        container.append(w)
-    return container
+PROFILES = core.profiles.editor_profiles()
 
 class DragonBreath(Adw.Application):
     def __init__(self,demo=False,start_in_tray=False):
@@ -76,7 +49,9 @@ class DragonBreath(Adw.Application):
         self.guard=SleepGuard(self.prepare_sleep)
         self.requests=collections.deque()
         self.saved_profile=None
-        self.run_window=None
+        self.preview = None
+        self.compare = []
+        self.view = None
         self.export_dialog=None
         self.tray=None
         self.tray_ready=False
@@ -120,14 +95,13 @@ class DragonBreath(Adw.Application):
             css.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(),css,800)
         self.win=Adw.ApplicationWindow(application=self,title='DragonBreath • GL63 Fan Control',
-                                        default_width=800,default_height=634)
+                                        default_width=1040, default_height=736)
         self.win.connect('close-request',self.close_window)
         quit_action=Gio.SimpleAction.new('quit',None)
         quit_action.connect('activate',lambda *_: self.quit_app())
         self.add_action(quit_action)
         self.set_accels_for_action('app.quit',['<Control>q'])
         self.win.set_icon_name('io.github.gl63.DragonBreath')
-        shell=box(True,0)
         head=Adw.HeaderBar()
         icon=HERE/'dragonbreath.png'
         if not icon.exists():
@@ -135,7 +109,7 @@ class DragonBreath(Adw.Application):
         logo=Gtk.Image.new_from_file(str(icon))
         logo.set_pixel_size(30)
         titlebar=Adw.WindowTitle(title='DragonBreath',subtitle='MSI GL63 8RC')
-        head.set_title_widget(add(box(False,7),logo,titlebar))
+        head.set_title_widget(titlebar)
         self.connectbtn=button('Connect',self.connect_device)
         head.pack_start(self.connectbtn)
         self.unlock=button('Enable controls',self.authorize,'suggested-action')
@@ -154,33 +128,33 @@ class DragonBreath(Adw.Application):
         head.pack_end(Gtk.MenuButton(icon_name='open-menu-symbolic',menu_model=menu,
                                      tooltip_text='Application menu'))
         self.state=label('Demo' if self.demo else 'Offline','gl-chip')
-        self.history=Gtk.ToggleButton(label='Temperature history',valign=Gtk.Align.CENTER)
+        self.history=Gtk.ToggleButton(label='Temp °C', valign=Gtk.Align.CENTER)
         self.history.connect('toggled',self.history_mode)
         self.hidebtn=button('To tray',self.minimize)
         self.hidebtn.set_visible(False)
         head.pack_start(self.hidebtn)
         self.calibrate=button('Calibrate CPU',self.ask_calibration)
-        title=add(box(),label('Cooling overview','gl-name',True),self.calibrate,self.history,self.state)
         self.cards=box(False,10)
         self.cards.set_homogeneous(True)
         self.metrics=[]
         self.ec_labels=[]
-        self.axes=[]
+        self.card_headers=[]
+        self.compact_labels=[]
         self.run_labels=[]
-        self.run_button=button('Run history',self.show_runs,'gl-tab')
-        for i,name in enumerate(('CPU    /    INTEL CORE i7','GPU    /    GTX 1050')):
-            card=box(True,2,('card','gl-card'))
+        for i, name in enumerate(('Intel Core i7-8750H', 'GeForce GTX 1050')):
+            card=box(True,6,('card','gl-card'))
             t=label('— °C','gl-number',True)
             r=label('— RPM','gl-rpm')
             plot=Gtk.DrawingArea(content_height=36,hexpand=True)
             plot.set_draw_func(self.render,i)
             self.metrics.append((t,r,plot))
-            self.axes.append(label('Fan speed   ·   last 60 samples','dim-label gl-note'))
             summary=label('','gl-note gl-pct')
             summary.set_visible(False)
             summary.set_tooltip_text('Minimum and maximum temperature and RPM since this run began')
             self.run_labels.append(summary)
-            heading=add(box(),label(name,'gl-kicker dim-label',True))
+            chip = label(('CPU','GPU')[i], 'gl-kicker '+('gl-cpu','gl-gpu')[i])
+            heading=add(box(), chip, label(name,'dim-label gl-note',True))
+            self.card_headers.append(heading)
             if i==0:
                 self.intel_label=label('','dim-label gl-note')
                 self.intel_label.set_tooltip_text('Intel package temperature from Linux coretemp. The main CPU reading comes from the embedded controller.')
@@ -189,17 +163,22 @@ class DragonBreath(Adw.Application):
             ec.set_tooltip_text('Reported EC percentage, sampled before any change in the Quiet minimum. Experimental.')
             heading.append(ec)
             self.ec_labels.append(ec)
-            add(card,heading,add(box(),t,r),plot,
-                self.axes[i],summary)
+            compact_chip=label(('CPU','GPU')[i], 'gl-kicker '+('gl-cpu','gl-gpu')[i])
+            compact_chip.set_visible(False)
+            self.compact_labels.append(compact_chip)
+            add(card, heading, add(box(),compact_chip,t,r), plot, summary)
             self.cards.append(card)
-        self.message=label('','gl-note gl-wrap',True)
+        self.message=label('','gl-note',True)
         self.message.set_wrap(True)
         self.message.set_selectable(True)
-        self.choose=box(False,5)
-        self.presets=[]
-        for name in PROFILES:
-            b=button(name,lambda n=name:self.preset(n),'gl-tab')
-            self.presets.append(b)
+        self.choose=box(False,8)
+        self.choose.set_homogeneous(True)
+        self.presets={}
+        for name in (*PROFILES, 'Automatic'):
+            b=button('', lambda n=name:self.preview_preset(n),'gl-choice')
+            sub=label('', 'gl-note')
+            b.set_child(add(box(True,4),label(name,'heading'),sub))
+            self.presets[name]=(b,sub)
             self.choose.append(b)
         self.tab=Gtk.ToggleButton(label='CPU')
         self.tab2=Gtk.ToggleButton(label='GPU')
@@ -209,13 +188,13 @@ class DragonBreath(Adw.Application):
         self.tab2.connect('toggled',self.switch,1)
         tabs=add(box(False,0,('linked',)),self.tab,self.tab2)
         self.library=button('Profiles…',self.profiles)
-        row=add(box(),label('Fan curves','title-3',True),self.library,self.choose,tabs)
+        row=add(box(),label('Fan curves','title-3',True),self.library,tabs)
         self.description=label('','gl-note dim-label')
         self.description.set_wrap(True)
         self.description.set_hexpand(True)
         self.precise=Gtk.ToggleButton(label='Fine tune',valign=Gtk.Align.CENTER)
         self.precise.connect('toggled',self.show_scales)
-        self.plot=Gtk.DrawingArea(content_height=142,hexpand=True,focusable=True)
+        self.plot=Gtk.DrawingArea(content_height=176,hexpand=True,focusable=True)
         self.plot.set_tooltip_text('Drag a point vertically. Use left and right to select a point, up and down to edit.')
         drag=Gtk.GestureDrag.new()
         drag.set_button(1)
@@ -258,13 +237,17 @@ class DragonBreath(Adw.Application):
         self.turbo_toggle.set_tooltip_text('Quiet only · Limit CPU boost for all apps during this run. Restore the prior setting on exit.')
         self.quiet_settings=add(box(),self.stop_toggle,self.turbo_toggle)
         details=add(box(),self.description,self.precise)
-        self.editor=add(box(True,4,('card','gl-card')),row,details,self.quiet_settings,self.plot,self.knobs)
+        chart=add(box(True,8,('card','gl-card')),row,self.plot,self.knobs)
+        self.editor=add(box(True,10), label('SELECTED FOR PREVIEW','gl-kicker dim-label'),
+                        self.choose,chart,details,self.quiet_settings)
         self.boost=button('Cooler Boost · 60 s',lambda:self.request_switch('Cooler Boost')
                           if self.can_switch() else self.ask('boost'))
-        self.restore=button('Restore original',lambda:self.command('restore'))
+        self.restore=button('Restore original',lambda:self.command('restore'),'gl-action')
         self.trial=button('Test 30 s',lambda:self.ask('test'),'gl-action')
         self.apply=button('Apply profile',lambda:self.ask('apply'),'suggested-action')
-        actions=add(box(),self.boost,self.restore,label('',expand=True),self.trial,self.apply)
+        self.switch_button=button('',self.apply_preview,'gl-action')
+        actions=add(box(),self.boost,self.calibrate,label('',expand=True),
+                    self.trial,self.apply,self.switch_button)
         self.hint=label('','gl-note dim-label')
         self.hint.set_wrap(True)
         self.login=Gtk.CheckButton(label='Start in tray at login')
@@ -278,7 +261,6 @@ class DragonBreath(Adw.Application):
         self.login.set_active(self.prefs.login.exists())
         self.login.connect('toggled',self.login_changed)
         self.hint.set_hexpand(True)
-        footer=add(box(),self.hint,self.run_button,self.login)
         self.cal_title=label('CPU calibration','title-3',True)
         self.cal_detail=label('','gl-note')
         self.cal_detail.set_wrap(True)
@@ -296,11 +278,7 @@ class DragonBreath(Adw.Application):
                           self.cal_detail,label('Median RPM and measured range','dim-label gl-note'),readings)
         self.cal_card.set_visible(False)
         self.cal_hidden=False
-        body=add(box(True,8,('gl-body',)),title,self.cards,self.message,self.cal_card,self.editor,actions,footer)
-        scroll=Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
-                                  vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,vexpand=True)
-        scroll.set_child(body)
-        self.win.set_content(add(shell,head,scroll))
+        self.view = Dashboard(self,logo,head,actions)
         self.sync()
         self.refresh()
         if not self.awaiting_tray:
@@ -383,57 +361,103 @@ class DragonBreath(Adw.Application):
     def export_run(self,run):
         if self.export_dialog is not None:
             return
-        dialog=Gtk.FileChooserNative.new('Export run history', self.run_window,
-                                          Gtk.FileChooserAction.SAVE, 'Save', 'Cancel')
-        self.export_dialog=dialog
         stamp=run.started[:19].replace(':','-')
-        dialog.set_current_name(f'DragonBreath-{stamp}.csv')
-        dialog.connect('response',self.export_response,run)
-        dialog.show()
+        filename=f'DragonBreath-{stamp}.csv'
+        if hasattr(Gtk, 'FileDialog'):
+            dialog=Gtk.FileDialog(title='Export run history', initial_name=filename)
+            self.export_dialog=dialog
+            dialog.save(self.win,None,self.export_finished,run)
+        else:
+            dialog=Gtk.FileChooserNative.new('Export run history',self.win,
+                                             Gtk.FileChooserAction.SAVE,'Save','Cancel')
+            self.export_dialog=dialog
+            dialog.set_current_name(filename)
+            dialog.connect('response',self.export_response,run)
+            dialog.show()
+
+    def export_finished(self,dialog,result,run):
+        self.export_dialog=None
+        try:
+            target=dialog.save_finish(result)
+        except GLib.Error as error:
+            if error.code != Gtk.DialogError.DISMISSED:
+                self.run_note.set_text('Could not open the save dialog.')
+            return
+        self.save_export(target,run)
 
     def export_response(self,dialog,response,run):
         try:
-            if response!=Gtk.ResponseType.ACCEPT:
-                return
-            target=dialog.get_file()
-            path=target.get_path() if target else None
-            if not path or Path(path).suffix.lower()!='.csv':
-                self.run_note.set_text('Choose a local file ending in .csv.')
-                return
-            # Snapshot on the UI thread, keep disk I/O off the polling path.
-            snapshot=csv_snapshot(run)
-            self.run_note.set_text('Exporting CSV…')
-            def save():
-                try:
-                    with atomic_output(Path(path)) as output:
-                        write_csv(output,snapshot)
-                    message='Saved '+Path(path).name
-                except (OSError,ValueError):
-                    message='Export failed. Check the recording and destination folder.'
-                GLib.idle_add(self.run_note.set_text,message)
-            threading.Thread(target=save,daemon=True).start()
+            if response==Gtk.ResponseType.ACCEPT:
+                self.save_export(dialog.get_file(),run)
         finally:
             dialog.destroy()
             self.export_dialog=None
 
+    def save_export(self,target,run):
+        path=target.get_path() if target else None
+        if not path or Path(path).suffix.lower()!='.csv':
+            self.run_note.set_text('Choose a local file ending in .csv.')
+            return
+        # Snapshot on the UI thread, keep disk I/O off the polling path.
+        snapshot=csv_snapshot(run)
+        self.run_note.set_text('Exporting CSV…')
+        def save():
+            try:
+                with atomic_output(Path(path)) as output:
+                    write_csv(output,snapshot)
+                message='Saved '+Path(path).name
+            except (OSError,ValueError):
+                message='Export failed. Check the recording and destination folder.'
+            GLib.idle_add(self.run_note.set_text,message)
+        threading.Thread(target=save,daemon=True).start()
+
     def show_runs(self):
-        if self.run_window is None:
-            self.run_window=Gtk.Window(title='Run history',transient_for=self.win,
-                destroy_with_parent=True,hide_on_close=True,default_width=720,default_height=610)
-            frame=box(True,10,('gl-body',))
-            self.run_note=label('','dim-label gl-note')
-            self.run_note.set_wrap(True)
-            self.log_list=Gtk.ScrolledWindow(vexpand=True,hscrollbar_policy=Gtk.PolicyType.NEVER)
-            self.run_window.set_child(add(frame,self.run_note,self.log_list))
-        self.fill_runs()
-        self.run_window.present()
+        self.view.show('History')
+
+    def compare_run(self,widget,run):
+        self.compare=[r for r in self.compare if r is not run]
+        if widget.get_active():
+            self.compare.append(run)
+        self.refresh_comparison()
+
+    def refresh_comparison(self):
+        for run,widget in self.compare_widgets:
+            selected=any(run is r for r in self.compare)
+            widget.set_sensitive(selected or len(self.compare)<2)
+        self.view.comparison.set_visible(bool(self.compare))
+        for index,(row,title,values) in enumerate(self.compare_rows):
+            row.set_visible(index < len(self.compare))
+            if index < len(self.compare):
+                run=self.compare[index]
+                title.set_text(run.heading()+'  ·  '+run.started[:19].replace('T',' '))
+                for widget,value in zip(values,run_values(run)):
+                    widget.set_text(value)
 
     def fill_runs(self):
         note=('Simulated data · This session only' if self.demo else 'Last 50 runs · Saved on this computer')
         self.run_note.set_text(self.runs.error or note+' · Sampled minimum and maximum, including stops')
         listing=box(True,8)
         self.live_log=None
-        for run in ([self.runs.current] if self.runs.current else [])+self.runs.completed:
+        runs=([self.runs.current] if self.runs.current else [])+self.runs.completed
+        self.compare=[r for r in self.compare if any(r is run for run in runs)]
+        self.compare_widgets=[]
+        self.compare_rows=[]
+        old=self.view.comparison.get_first_child()
+        if old is not None:
+            self.view.comparison.remove(old)
+        pane=box(True,10)
+        self.view.comparison.append(pane)
+        for index in range(2):
+            strip,values=value_strip(('CPU range','CPU fan range','Fan starts','Time stopped'))
+            title=label('', 'gl-pct')
+            title.set_wrap(True)
+            row=add(box(True,4),title,strip)
+            pane.append(row)
+            self.compare_rows.append((row,title,values))
+        for run in runs:
+            compare=Gtk.CheckButton(label='Compare',active=any(r is run for r in self.compare))
+            compare.connect('toggled', self.compare_run,run)
+            self.compare_widgets.append((run,compare))
             title=label('','gl-pct',True)
             partial=run.partial_export()
             export=button('Export partial CSV' if partial else 'Export CSV',lambda r=run:self.export_run(r),'gl-tab')
@@ -477,17 +501,25 @@ class DragonBreath(Adw.Application):
             trace.set_child(add(box(True,4),note,header,scroll))
             trace.connect('notify::expanded',lambda exp,_,r=run,out=text:
                           out.set_text(r.trace_text()) if exp.get_expanded() else None)
-            fields=(title,date,cpu,gpu,trace,text,overview,stats,events,event_text)
+            trend=Gtk.Expander(label='Fan speed graph')
+            graph=run_graph(run)
+            trend.set_child(add(box(True,4),chart_key(),
+                                small_note('Raw RPM · Last 180 samples at most · Horizontal axis in samples'),graph))
+            trend.set_visible(bool(run.trace))
+            fields=(title,date,cpu,gpu,trace,text,overview,stats,events,event_text,graph)
             if run is self.runs.current:
                 self.live_log=fields
             self.fill_run(run,fields)
-            listing.append(add(box(True,4,('card','gl-card')), add(box(),title,export),date,cpu,gpu,overview,details,events,trace))
+            listing.append(add(box(True,6,('card','gl-card')),add(box(),title,compare,export),
+                               date,cpu,gpu,overview,trend,details,events,trace))
+        self.refresh_comparison()
         if not self.runs.current and not self.runs.completed:
             listing.append(label('Your first trial or applied profile will appear here.'))
         self.log_list.set_child(listing)
 
     def fill_run(self,run,fields):
-        title,date,cpu,gpu,trace,text,overview,stats,events,event_text=fields
+        title,date,cpu,gpu,trace,text,overview,stats,events,event_text,graph=fields
+        graph.queue_draw()
         if run.fan is not None:
             info=run.fan.details()
             if run.diagnostics:
@@ -524,13 +556,12 @@ class DragonBreath(Adw.Application):
             summary.set_visible(bool(run))
             if run:
                 summary.set_text('Run min–max    '+run.summary(i))
-        self.run_button.set_label('Run history' if not self.runs.error else 'History ⚠')
-        self.run_button.set_tooltip_text(self.runs.error or 'View current and previous run ranges')
-        if self.run_window and self.run_window.get_visible():
+        if self.view and self.view.page=='History':
             if previous is not run:
                 self.fill_runs()
             elif run and self.live_log:
                 self.fill_run(run,self.live_log)
+                self.refresh_comparison()
 
     def render(self,area,ctx,w,h,i):
         k=self.selected if i==2 else i
@@ -541,8 +572,7 @@ class DragonBreath(Adw.Application):
                 focus=self.focus_step
             draw_curve(ctx,w,h,self.display_row(k),(core.CPU_T,core.GPU_T)[k],k,dark,focus)
         else:
-            temp=self.history.get_active()
-            draw_history(ctx,w,h,self.temps[k] if temp else self.hist[k],k,dark,temp)
+            draw_history(ctx,w,h,self.temps[k],k,dark,True)
 
     def show_scales(self,button):
         self.knobs.set_visible(button.get_active())
@@ -630,11 +660,9 @@ class DragonBreath(Adw.Application):
         return True
 
     def history_mode(self,*args):
-        temp=self.history.get_active()
-        self.history.set_label('Fan speed history' if temp else 'Temperature history')
-        for i,(_,_,plot) in enumerate(self.metrics):
-            self.axes[i].set_text(('Temperature  ·  0–100 °C' if temp else 'Fan speed')+'   ·   last 60 samples')
-            plot.queue_draw()
+        if self.view:
+            self.view.graph_title.set_text('Temperature' if self.history.get_active() else 'Fan speed')
+            self.view.trend.queue_draw()
 
     def tray_status(self,available):
         self.tray_ready=available
@@ -789,8 +817,6 @@ class DragonBreath(Adw.Application):
     def minimize(self):
         if self.tray_ready and not self.demo and not self.closing and (
                 not self.control or self.can_hide_applied()):
-            if self.run_window:
-                self.run_window.set_visible(False)
             self.win.set_visible(False)
 
     def prepare_sleep(self):
@@ -937,6 +963,10 @@ class DragonBreath(Adw.Application):
         return core.profiles.definition(self.policy()).trial_label
 
     def display_row(self,i):
+        if self.preview == 'Automatic':
+            return (core.CPU,core.GPU)[i]
+        if self.preview:
+            return PROFILES[self.preview][i]
         floor=(self.sample or {}).get('quiet_floor')
         if i==0 and floor is not None:
             return core.quiet_curve(floor)
@@ -1017,6 +1047,7 @@ class DragonBreath(Adw.Application):
                 self.sample.get('approved_policy')=='fixed' else 'test')
 
     def select_target(self,target):
+        self.preview=None
         self.drag=None
         self.saved_profile=target if isinstance(target,tuple) else None
         self.chosen,pair=target if self.saved_profile else (target,PROFILES[target])
@@ -1046,6 +1077,18 @@ class DragonBreath(Adw.Application):
         elif self.can_switch() and name!=self.active_profile():
             self.request_switch(name)
 
+    def preview_preset(self,name):
+        """Keep an applied session's identity and options intact during preview."""
+        if self.editable() and name!='Automatic':
+            self.select_target(name)
+        elif self.can_switch() or (self.editable() and name=='Automatic'):
+            self.preview=None if name==self.active_profile() and name!='Automatic' else name
+            self.sync()
+
+    def apply_preview(self):
+        if self.preview and self.can_switch() and self.preview!=self.active_profile():
+            self.request_switch(self.preview)
+
     def refresh(self):
         s=self.sample or {}
         active=s.get('active')
@@ -1054,18 +1097,36 @@ class DragonBreath(Adw.Application):
         if self.values==[list(core.CPU),list(core.GPU)]:
             preset='Stored'
         switch_ready=self.can_switch()
-        for b in self.presets:
-            b.set_sensitive(self.editable() or (switch_ready and b.get_label()!=self.active_profile()))
-            if b.get_label()==preset:
-                b.add_css_class('suggested-action')
-            else:
-                b.remove_css_class('suggested-action')
-        fan_stop=self.policy()=='quiet-stop'
-        self.quiet_settings.set_visible(self.policy()!='fixed')
-        self.stop_toggle.set_visible(self.policy()!='fixed')
+        if self.view:
+            self.view.refresh()
+        selected=self.preview or preset
+        for name,(b,sub) in self.presets.items():
+            highlight(b, name==selected)
+            current=name==self.active_profile()
+            highlight(sub,current,'gl-gpu')
+            sub.set_text('Active' if current else 'Firmware' if name=='Automatic' else
+                         'Adaptive' if name=='Quiet' else 'Validated' if name in s.get('validated',[]) else 'Fixed curve')
+        switching=bool(self.preview and active=='apply' and self.preview!=self.active_profile())
+        self.switch_button.set_visible(switching)
+        self.switch_button.set_sensitive(switch_ready and switching)
+        if switching:
+            op=self.target_operation(self.preview)
+            self.switch_button.set_label('Restore Automatic' if op=='restore' else
+                                         'Test '+self.preview+' · 30 s' if op=='test' else 'Switch to '+self.preview)
+        self.trial.set_visible(not self.preview and not active)
+        self.apply.set_visible(not self.preview and not active)
+        self.precise.set_visible(not self.preview)
+        self.knobs.set_visible(not self.preview and self.precise.get_active())
+        self.quiet_settings.set_visible(selected=='Quiet')
+        self.stop_toggle.set_visible(selected=='Quiet')
+        fan_stop=self.allow_stop if selected=='Quiet' else self.policy()=='quiet-stop'
         self.turbo_toggle.set_sensitive(self.editable() and not self.drag)
         self.stop_toggle.set_sensitive(self.editable() and not self.drag)
+        if self.preview:
+            preset='Stored' if self.preview=='Automatic' else self.preview
         caption=self.profile_name() if preset in ('Custom','Stored') else preset
+        if self.preview=='Automatic':
+            caption='Automatic'
         self.description.set_text(caption+'   ·   '+{
             'Quiet':('46–50 °C for 3 s · 31% running · Stop after cooling to 41 °C' if fan_stop else
                      '31% at idle after a 40% start · Higher speeds above 50 °C · GPU curve unchanged.'),
@@ -1091,21 +1152,27 @@ class DragonBreath(Adw.Application):
         direct=self.policy() in ('quiet','quiet-stop')
         self.apply.set_sensitive(bool(ready and (direct or approved)))
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
+        self.restore.set_visible(bool(active or s.get('pending')))
         self.restore.set_label({'test':'Cancel trial','boost':'Stop boost','calibrate':'Stop and restore'}.get(active,'Restore original'))
         self.choose.set_sensitive(self.editable() or switch_ready)
         self.library.set_sensitive(self.editable() or switch_ready)
         self.hidebtn.set_sensitive((not self.control and (not self.proc or self.sample is not None)) or self.can_hide_applied())
         self.hidebtn.set_tooltip_text('Keep the applied profile and recording active in the tray'
                                      if self.control else 'Minimize monitoring to the system tray')
-        self.knobs.set_sensitive(self.editable())
-        self.plot.set_sensitive(self.editable())
+        self.knobs.set_sensitive(self.editable() and not self.preview)
+        self.plot.set_focusable(self.editable() and not self.preview)
+        self.plot.set_sensitive(self.editable() and not self.preview)
         if not self.editable():
             self.drag=None
             self.hover=None
         if active=='calibrate':
             self.hint.set_text('Stay at idle. Stop and restore if the fan sounds abnormal.')
             return
-        if active=='test':
+        if switching:
+            hint='Preview only. The current profile stays active until you confirm the change.'
+        elif self.preview=='Automatic':
+            hint='Automatic uses the original firmware settings.'
+        elif active=='test':
             hint=('Optional Quiet trial. Cancel to restore Automatic.' if direct else
                   'Let the trial finish and return to Automatic to unlock Apply.')
         elif active=='apply' and self.tray_ready:
@@ -1174,6 +1241,8 @@ class DragonBreath(Adw.Application):
         self.editor.set_visible(not active)
         if active or not cal:
             self.cal_hidden=False
+        if active and self.view and not self.cal_card.get_visible():
+            self.view.show('Fan control')
         self.cal_card.set_visible(bool(cal) and not self.cal_hidden)
         if not cal:
             return
@@ -1244,9 +1313,12 @@ class DragonBreath(Adw.Application):
             self.power=PowerStatus()
         self.tray_auth=None
         self.handoff=None
+        self.preview=None
         old=self.proc
         self.proc=None
         self.sample=None
+        if self.view:
+            self.view.telemetry({}, {})
         self.waiting=False
         self.control=control
         if self.tray:
@@ -1293,8 +1365,11 @@ class DragonBreath(Adw.Application):
         self.guard.release()
         self.runs.finish(interrupted=True,reason=reason)
         self.update_runs({})
-        if self.run_window and self.run_window.get_visible():
+        if self.view and self.view.page=='History':
             self.fill_runs()
+        if self.view:
+            self.view.telemetry({}, {})
+        self.preview=None
         self.proc=self.sample=None
         self.waiting=self.control=False
         self.leaving=None
@@ -1355,20 +1430,19 @@ class DragonBreath(Adw.Application):
         self.last=time.monotonic()
         old_active=(self.sample or {}).get('active')
         old_floor=(self.sample or {}).get('quiet_floor')
+        if old_active and s.get('active') != old_active:
+            self.preview=None
+            self.plot.queue_draw()
         self.sample=s
         # A queued read can arrive after Apply has been sent but before its reply.
         self.waiting=any(op!='read' for op in self.requests)
         if not s['active'] and not self.waiting and not self.handoff:
             self.guard.release()
         package=self.intel.read() if self.intel else None
-        intel = [] if package is None else [f'Package {package} °C']
-        if s.get('watts') is not None:
-            intel.append(f"{s['watts']:.1f} W")
-        if 'turbo_enabled' in s:
-            intel.append(core.turbo_label(s['turbo_enabled']))
-        self.intel_label.set_text(' · '.join(intel))
-        # Only the recording receives desktop power metadata. Leave helper data intact.
-        power=self.power.snapshot() if self.power and s['active'] else {}
+        self.intel_label.set_text('' if package is None else f'Package {package} °C')
+        power=self.power.snapshot() if self.power else {}
+        if self.view:
+            self.view.telemetry(s, power)
         reason=s.get('end_reason')
         if not reason and old_active and not s['active']:
             if finish:
@@ -1421,7 +1495,7 @@ class DragonBreath(Adw.Application):
         if s['active']=='calibrate':
             info='CPU idle test · Keep the laptop awake and idle. The GPU curve stays unchanged.'
         if 'quiet_floor' in s:
-            info=f"Quiet · CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}. Stay nearby and restore before sleep."
+            info=f"CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}.\nStay nearby and restore before sleep."
         if not info:
             if s['active']:
                 info='Stay nearby. Restore original settings before suspend or shutdown.'

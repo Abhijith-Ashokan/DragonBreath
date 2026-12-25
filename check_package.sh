@@ -15,8 +15,13 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dpkg-deb -x "$pkg" "$stage"
 app="$stage/usr/lib/gl63-fans"
-for file in controller.py demo.py dragonbreath.py version.py gl63_control/*.py; do
+for file in dashboard.py controller.py demo.py dragonbreath.py version.py gl63_control/*.py; do
     cmp "$file" "$app/$file"
+done
+for image in dashboard fan-control history settings compact; do
+    file="docs/$image-v0419.webp"
+    grep -Fq "($file)" README.md
+    cmp "$file" "$stage/usr/share/doc/gl63-fans/$file"
 done
 cmp COPYRIGHT "$stage/usr/share/doc/gl63-fans/copyright"
 cmp LICENSE "$stage/usr/share/doc/gl63-fans/LICENSE"

@@ -15,9 +15,16 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-gi python3-cairo gir1.2-glib-2.0 dbus-daemon desktop-file-utils
+          sudo apt-get install -y --no-install-recommends python3-gi python3-cairo gir1.2-glib-2.0 dbus-daemon desktop-file-utils python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb xauth
       - name: Unit tests and sensor fault injection
         run: /usr/bin/python3 -m unittest discover -v
+      - name: Capture the five GTK demo views
+        env:
+          GTK_A11Y: none
+          GSK_RENDERER: cairo
+        run: |
+          timeout 45s dbus-run-session -- xvfb-run -a /usr/bin/python3 -I capture_ui.py
+          test "$(find DragonBreath-UI-* -name '*.png' -size +0c | wc -l)" -eq 5
       - name: Tray protocol on a private session bus
         run: dbus-run-session -- /usr/bin/python3 check_tray.py
       - name: Offline simulator

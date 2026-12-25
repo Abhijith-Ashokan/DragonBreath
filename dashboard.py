@@ -1,0 +1,343 @@
+"""Desktop presentation. Navigation never starts, stops or replaces a session."""
+from gi.repository import Gtk, Adw
+
+from plots import draw_series
+from version import VERSION
+
+CSS = b"""
+.gl-body {padding: 14px 22px 18px;}
+.gl-card {padding: 14px 16px; border-radius: 14px;}
+.gl-kicker {font-size: 11px; font-weight: 800; letter-spacing: 1.1px;}
+.gl-number {font-size: 36px; font-weight: 700; font-feature-settings: "tnum";}
+.gl-rpm {font-size: 19px; font-weight: 650; font-feature-settings: "tnum";}
+.gl-chip {border-radius: 10px; padding: 5px 10px; background: alpha(@window_fg_color,0.07); font-weight: 600;}
+.gl-action {background: #b43445; color: white; font-weight: 700;}
+.gl-action:hover {background: #cc4656;}
+.gl-action:disabled {background: alpha(@window_fg_color,0.08); color: alpha(@window_fg_color,0.5);}
+.gl-name {font-size: 23px; font-weight: bold;}
+.gl-pct {font-weight: 650; font-feature-settings: "tnum";}
+.gl-note {font-size: 12px;}
+.gl-tab {padding: 5px 10px;}
+.gl-wrap {padding: 7px 10px; border-radius: 9px; background: alpha(@window_fg_color,0.055);}
+.gl-rail {padding: 22px 12px 18px; background: alpha(@window_fg_color,0.035);}
+.gl-rail button {padding: 11px 14px; border-radius: 10px;}
+.gl-banner {padding: 12px 16px; background: alpha(#d34152,0.085); border: 1px solid alpha(#dd5362,0.26); border-radius: 13px;}
+.gl-rail button.gl-selected, button.gl-selected {background: alpha(#dc485b,0.15); color: #aa2335;}
+button.gl-choice {padding: 10px 12px; border: 1px solid transparent;}
+button.gl-choice.gl-selected {border-color: #df596a;}
+.gl-cpu {color: #ac2739;}
+.gl-gpu {color: #00736a;}
+.gl-dark {background-color: #19191e;}
+.gl-dark .gl-rail {background-color: #202026;}
+.gl-dark .gl-card {background-color: #25252b;}
+.gl-dark .gl-cpu, .gl-dark button.gl-selected {color: #ff858b;}
+.gl-dark .gl-gpu {color: #55d9c3;}
+.gl-dark .gl-action:enabled {background: #ff858b; color: #261315;}
+.gl-dark .gl-action:hover:enabled {background: #ff9a9f;}
+.gl-small .gl-number {font-size: 24px;}
+.gl-small .gl-rpm {font-size: 14px;}
+.gl-small .gl-body {padding: 8px 12px 12px;}
+.gl-small .gl-card {padding: 9px 12px;}
+.gl-small .gl-banner {padding: 8px 12px;}
+"""
+
+PAGES = ('Dashboard', 'Fan control', 'History', 'Settings')
+ICONS = ('view-grid-symbolic', 'power-profile-balanced-symbolic', 'document-open-recent-symbolic',
+         'emblem-system-symbolic')
+POWER_FIELDS = ('CPU package', 'CPU frequency', 'Turbo Boost', 'Power source')
+
+
+def box(vertical=False, space=8, styles=()):
+    orientation = Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL
+    return Gtk.Box(orientation=orientation, spacing=space, css_classes=list(styles))
+
+
+def label(txt='', style='', expand=False):
+    return Gtk.Label(label=txt, xalign=0, hexpand=expand, css_classes=style.split())
+
+
+def note(txt):
+    w = label(txt, 'dim-label gl-note', True)
+    w.set_wrap(True)
+    return w
+
+
+def button(txt, cb, style=''):
+    w = Gtk.Button(label=txt, css_classes=style.split(), valign=Gtk.Align.CENTER)
+    w.connect('clicked', lambda *_: cb())
+    return w
+
+
+def add(container, *items):
+    for w in items:
+        container.append(w)
+    return container
+
+
+def highlight(widget, enabled, style='gl-selected'):
+    if enabled:
+        widget.add_css_class(style)
+    else:
+        widget.remove_css_class(style)
+
+
+def power_values(sample, power):
+    watts = sample.get('watts')
+    freq = power.get('cpu_freq_mhz')
+    turbo = sample.get('turbo_enabled')
+    source = power.get('power_source')
+    return (f'{watts:.1f} W' if watts is not None else '—',
+            f'{freq / 1000:.2f} GHz' if freq else '—',
+            '—' if turbo is None else 'Allowed' if turbo else 'Disabled',
+            'AC power' if source == 'AC' else source or '—')
+
+
+def run_values(run):
+    fan = run.checked_fan or run.fan
+    return (run.span('cpu')+' °C', run.span('cr')+' RPM',
+            str(fan.starts) if fan else '—', fan.share(fan.stopped_ms) if fan else '—')
+
+
+def value_strip(names):
+    strip = box(False, 10)
+    strip.set_homogeneous(True)
+    values = []
+    for name in names:
+        value = label('—', 'heading')
+        values.append(value)
+        strip.append(add(box(True, 4), label(name, 'dim-label gl-note'), value))
+    return strip, values
+
+
+def run_graph(run):
+    # The retained trace is bounded even when the CSV archive spans many hours.
+    graph = Gtk.DrawingArea(content_height=125, hexpand=True)
+
+    def paint(area, context, width, height):
+        rows = run.trace
+        data = [[row[col] for row in rows] for col in (3, 5)]
+        draw_series(context, width, height, data, Adw.StyleManager.get_default().get_dark(),
+                    False, capacity=max(2, len(rows)))
+
+    graph.set_draw_func(paint)
+    return graph
+
+
+def chart_key():
+    return add(box(False, 14), label('●  CPU', 'gl-cpu gl-pct'), label('●  GPU', 'gl-gpu gl-pct'))
+
+
+class Dashboard:
+    def __init__(self, app, logo, head, actions):
+        self.app = app
+        self.compact = False
+        self.syncing = False
+        self.page = 'Dashboard'
+        self.navigation = {}
+        self.nav_text = {}
+        self.style = Adw.StyleManager.get_default()
+        self.style.connect('notify::dark', self.theme)
+        self.theme()
+        self.rail = box(True, 6, ('gl-rail',))
+        # Expanding labels inside the navigation buttons must not give the
+        # sidebar a share of the space left by a narrower page.
+        self.rail.set_hexpand(False)
+        self.rail.set_size_request(184, -1)
+        brand = add(box(), logo, add(box(True, 2), label('DragonBreath', 'heading'),
+                                     label('MSI GL63 8RC', 'gl-note dim-label')))
+        brand.set_margin_bottom(20)
+        self.rail.append(brand)
+        for page, icon in zip(PAGES, ICONS):
+            title = label(page, 'gl-pct', True)
+            b = button('', lambda p=page: self.show(p), 'flat')
+            b.set_child(add(box(False, 12), Gtk.Image.new_from_icon_name(icon), title))
+            self.rail.append(b)
+            self.navigation[page] = b
+            self.nav_text[page] = title
+        self.active = label('Offline', 'title-3')
+        self.active.set_wrap(True)
+        self.active.set_max_width_chars(17)
+        self.detail = note('Connect to monitor')
+        self.detail.set_max_width_chars(20)
+        space = box()
+        space.set_vexpand(True)
+        add(self.rail, space, Gtk.Separator(), label('ACTIVE PROFILE', 'gl-kicker dim-label'),
+            self.active, self.detail, label('v'+VERSION, 'gl-note dim-label'))
+
+        self.title = label(self.page, 'gl-name', True)
+        self.small = button('Compact view', self.toggle_size)
+        self.live = label('', 'gl-note gl-pct')
+        self.heading = add(box(False, 12), self.title, self.live, app.state, self.small)
+        self.small.set_halign(Gtk.Align.END)
+        self.status = label('Offline', 'heading')
+        self.status.set_wrap(True)
+        self.open_editor = button('View fan curve', self.view_active)
+        self.banner = add(box(False, 10, ('gl-banner',)), add(box(True, 4), self.status, app.message),
+                          self.open_editor, app.restore)
+        self.stack = Gtk.Stack(vexpand=True, hhomogeneous=False, vhomogeneous=False)
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.trend = Gtk.DrawingArea(content_height=138, hexpand=True)
+        self.trend.set_draw_func(self.draw)
+        self.graph_title = label('Fan speed', 'heading', True)
+        rpm = Gtk.ToggleButton(label='RPM')
+        rpm.set_group(app.history)
+        rpm.set_active(True)
+        self.chart = add(box(True, 6, ('card', 'gl-card')),
+                         add(box(False, 14), self.graph_title, chart_key(),
+                             label('Last 60 samples', 'dim-label gl-note'),
+                             add(box(False, 0, ('linked',)), rpm, app.history)), self.trend)
+        self.strip, self.power = value_strip(POWER_FIELDS)
+        self.strip.add_css_class('card')
+        self.strip.add_css_class('gl-card')
+        self.power[1].set_tooltip_text('Highest current CPU policy frequency')
+        self.power[0].set_tooltip_text('Intel package power when available')
+        self.compact_power = label('', 'gl-note dim-label')
+        self.compact_power.set_visible(False)
+        self.home = add(box(True, 14), app.cards, self.chart, self.strip, self.compact_power)
+        fan = add(box(True, 10), app.cal_card, app.editor, actions, app.hint)
+        app.run_note = note('')
+        app.log_list = Gtk.ScrolledWindow(vexpand=True, min_content_height=220)
+        self.comparison = box(True, 6, ('card','gl-card'))
+        self.comparison.set_visible(False)
+        history = add(box(True, 8), app.run_note, self.comparison, app.log_list)
+        for name, child in zip(PAGES, (self.home, fan, history, self.settings())):
+            if name != 'History':
+                scroll = Gtk.ScrolledWindow(vexpand=True)
+                scroll.set_child(child)
+                child = scroll
+            self.stack.add_named(child, name)
+        body = add(box(True, 14, ('gl-body',)), self.heading, self.banner, self.stack)
+        body.set_hexpand(True)
+        self.divider = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        content = add(box(False, 0), self.rail, self.divider, body)
+        app.win.set_content(add(box(True, 0), head, content))
+        self.show('Dashboard')
+
+    def theme(self, *args):
+        highlight(self.app.win, self.style.get_dark(), 'gl-dark')
+
+    def settings(self):
+        app = self.app
+        self.stop = Gtk.CheckButton(label='Allow fan stop', active=app.allow_stop)
+        self.turbo = Gtk.CheckButton(label='Disable Turbo Boost', active=app.disable_turbo)
+        self.stop.connect('toggled', self.change_option, app.stop_toggle)
+        self.turbo.connect('toggled', self.change_option, app.turbo_toggle)
+        self.quiet_hint = note('Restore original settings to change these options.')
+        quiet = add(box(True, 8, ('card', 'gl-card')), self.quiet_hint, self.stop,
+                    note('Allow the CPU fan to stop after the minimum run and cooldown.'),
+                    Gtk.Separator(), self.turbo,
+                    note('Affects all apps during Quiet. The previous Turbo setting is restored when Quiet ends.'))
+        desktop = box(True, 10, ('card','gl-card'))
+        if app.demo:
+            desktop.append(note('Login and hardware shortcuts are unavailable in the demo.'))
+        else:
+            add(desktop, app.login, note('Starts disconnected. The window opens if no tray is available.'),
+                button('Dragon Center button…', app.launcher_setup))
+        desktop.append(note('With a tray, closing the window keeps an applied profile and recording active. Ctrl+Q quits.'))
+        recovery = add(box(True, 9, ('card','gl-card')),
+                       note('Restore original before sleep or shutdown. If recovery fails, quit and use the recovery command.'),
+                       label('sudo gl63-fans-restore', 'monospace'))
+        recovery.get_last_child().set_selectable(True)
+        return add(box(True, 12), label('Quiet preferences', 'heading'), quiet,
+                   label('Desktop', 'heading'), desktop, label('Recovery', 'heading'), recovery)
+
+    def change_option(self, widget, original):
+        if not self.syncing and self.app.editable():
+            original.set_active(widget.get_active())
+
+    def draw(self, area, context, width, height):
+        temp = self.app.history.get_active()
+        data = self.app.temps if temp else self.app.hist
+        draw_series(context, width, height, data, self.style.get_dark(), temp)
+
+    def show(self, page):
+        if self.compact and page != 'Dashboard':
+            self.toggle_size()
+        self.page = page
+        self.title.set_text(page)
+        self.live.set_visible(page != 'Dashboard')
+        self.open_editor.set_visible(page == 'Dashboard' and not self.compact)
+        self.stack.set_visible_child_name(page)
+        for name, b in self.navigation.items():
+            highlight(b, name == page)
+        if page == 'History':
+            self.app.fill_runs()
+
+    def view_active(self):
+        app = self.app
+        if (app.sample or {}).get('active') == 'apply':
+            app.preview = None
+            app.sync()
+        self.show('Fan control')
+
+    def toggle_size(self):
+        app = self.app
+        if not self.compact:
+            self.previous = (app.win.get_width(), app.win.get_height(), app.win.is_maximized(), self.page)
+            if self.previous[2]:
+                app.win.unmaximize()
+        self.compact = not self.compact
+        small = self.compact
+        highlight(app.win, small, 'gl-small')
+        self.small.set_label('Expand' if small else 'Compact view')
+        self.heading.set_spacing(12 if not small else 8)
+        self.small.set_hexpand(small)
+        self.compact_power.set_visible(small)
+        for chip in app.compact_labels:
+            chip.set_visible(small)
+        for widget in (self.rail, self.divider, self.strip, self.chart, self.title, *app.card_headers,
+                       *(m[2] for m in app.metrics)):
+            widget.set_visible(not small)
+        self.show('Dashboard' if small else self.previous[3])
+        if small:
+            app.win.set_default_size(565, 306)
+        else:
+            w, h, maximized, _ = self.previous
+            app.win.set_default_size(w, h)
+            if maximized:
+                app.win.maximize()
+        app.refresh()
+
+    def telemetry(self, sample, power):
+        values = power_values(sample, power)
+        for widget, value in zip(self.power, values):
+            widget.set_text(value)
+        self.power[-1].set_tooltip_text(power.get('power_profile') or 'System power profile unavailable')
+        self.compact_power.set_text('   ·   '.join((values[0], values[1], 'Turbo '+values[2], values[3])))
+        self.trend.queue_draw()
+        self.live.set_text('CPU  {} °C   ·   GPU  {} °C'.format(sample['cpu'], sample['gpu']) if sample else '')
+
+    def refresh(self):
+        app = self.app
+        sample = app.sample or {}
+        active = app.active_profile()
+        mode = sample.get('active')
+        self.quiet_hint.set_visible(bool(mode))
+        if sample.get('pending'):
+            name = 'Recovery pending'
+        elif mode == 'test':
+            name = app.profile_name()+' trial'
+        elif mode == 'calibrate':
+            name = 'Calibration'
+        elif mode == 'apply' and app.runs.current:
+            name = 'Quiet' if active == 'Quiet' else app.runs.current.profile
+        else:
+            name = active or ('External mode' if sample else 'Connecting…' if app.proc else 'Offline')
+        self.status.set_text(name+' is active' if active and not sample.get('pending') else name)
+        highlight(self.banner, bool(sample.get('warning') or sample.get('pending')), 'error')
+        self.active.set_text(name)
+        self.open_editor.set_label('View fan curve' if mode=='apply' else 'Fan control')
+        self.detail.set_text(('Fan stop allowed' if app.allow_stop else 'Continuous airflow')
+                             if active == 'Quiet' else 'Firmware control' if active == 'Automatic'
+                             else 'Connect to monitor' if not app.proc else 'Demo' if app.demo else 'GL63 8RC')
+        self.syncing = True
+        try:
+            for widget, flag in ((self.stop, app.allow_stop), (self.turbo, app.disable_turbo)):
+                widget.set_sensitive(app.editable() and not app.drag)
+                if widget.get_active() != flag:
+                    widget.set_active(flag)
+        finally:
+            self.syncing = False
+        for summary in app.run_labels:
+            summary.set_visible(bool(app.runs.current) and not self.compact)
+        self.nav_text['History'].set_text('History ⚠' if app.runs.error else 'History')

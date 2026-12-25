@@ -2,14 +2,48 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.18 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.19 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
 > [!WARNING]
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
-## New in v0.4.18
+[Install on Ubuntu](#install-on-ubuntu) · [Try the demo](#run-without-installing) · [Choose a profile](#choose-a-fan-profile) · [Recovery](#manual-control-and-recovery)
+
+## New in v0.4.19
+
+![DragonBreath dashboard showing Quiet, CPU and GPU speeds, and the last 60 samples](docs/dashboard-v0419.webp)
+
+The **Dashboard** plots both fans on one chart. Switch between RPM and temperature, or open **Compact view** to keep an eye on cooling while you work. These Ubuntu screenshots show the native GTK app with simulated readings.
+
+### Fan control
+
+Preview a preset while the current profile keeps running. Here, Quiet is active and Steady is selected for preview. **Switch to Steady** asks for confirmation. The controller, trial requirements and Quiet timings are unchanged.
+
+![Fan control with Quiet active and the validated Steady curve selected for preview](docs/fan-control-v0419.webp)
+
+### History and settings
+
+| History | Settings |
+| --- | --- |
+| [![History comparing a live Quiet session with a Steady trial](docs/history-v0419.webp)](docs/history-v0419.webp) | [![Settings showing fan stop, Turbo Boost, desktop options and recovery](docs/settings-v0419.webp)](docs/settings-v0419.webp) |
+| Compare two runs, inspect fan events or export CSV. | Restore the original settings before changing Quiet preferences. |
+
+### Compact view
+
+![Compact view showing CPU and GPU temperatures, RPM, power and the Restore original button](docs/compact-v0419.webp)
+
+**Expand** returns to the previous page. **Restore original** stays within reach in both layouts.
+
+<details>
+<summary>Capture the five demo views on Ubuntu</summary>
+
+From the source directory with the [demo dependencies](#run-without-installing) installed, run `/usr/bin/python3 -I capture_ui.py` as your regular user. Leave the window visible until it closes. The script saves five PNGs in a new `DragonBreath-UI-*` directory and creates a ZIP alongside it. It uses temporary settings and simulated readings without connecting to the hardware helper.
+
+</details>
+
+## Control modules in v0.4.18
 
 The editor and helper now share profile definitions. The helper still checks every incoming curve and trial independently. Quiet timing, fan speeds, Turbo ownership and the recovery record format are unchanged. Run history and CSV now identify specific failed Quiet transition checks when available.
 
@@ -29,7 +63,7 @@ Implausible temperatures get two immediate rereads. Valid heat still takes effec
 
 ## Profile switching in v0.4.15
 
-**Switch profiles from the dashboard or tray.** Choose Automatic, Quiet, Steady, Performance or a 60-second Cooler Boost. The checkmark follows the active mode. When switching, DragonBreath restores the original settings, checks the controller and temperatures again, then starts the confirmed action.
+**Switch profiles from Fan control or the tray.** Choose Automatic, Quiet, Steady, Performance or a 60-second Cooler Boost. The checkmark follows the active mode. When switching, DragonBreath restores the original settings, checks the controller and temperatures again, then starts the confirmed action.
 
 | Destination | First use | Later use |
 |---|---|---|
@@ -91,7 +125,7 @@ Open **Run history → CPU fan statistics** to compare observed starts, startup 
 
 **Allow fan stop** is checked by default in Quiet. After **Connect → Enable controls**, choose **Apply profile** and confirm. Both Quiet variants can run without a timed trial. Uncheck **Allow fan stop** for continuous airflow during Quiet. Launching DragonBreath alone leaves fan control unchanged.
 
-From an applied fixed profile, click **Quiet** and confirm to switch. DragonBreath verifies restoration of Automatic before applying Quiet. The original start limits and live rotation checks still apply. DragonBreath remembers validated built-in presets across launches.
+From an applied fixed profile, preview **Quiet** in **Fan control**, choose **Switch to Quiet** and confirm. DragonBreath verifies restoration of Automatic before applying Quiet. The original start limits and live rotation checks still apply. DragonBreath remembers validated built-in presets across launches.
 
 When a hold is active, Quiet with fan stop shows the threshold and the time remaining.
 
@@ -161,7 +195,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.18_all.deb
+sudo apt install ./gl63-fans_0.4.19_all.deb
 dragonbreath --demo
 ```
 
@@ -181,14 +215,6 @@ sudo apt install python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-4.0 gir1.2
 Launch **DragonBreath Fan Control** or run `dragonbreath`. Choose **Connect** to authorize the read-only helper. The dashboard keeps the last 60 samples in memory. Toggle between RPM and temperature history. The tray menu shows CPU and GPU temperatures and RPM from the same readings. GNOME needs a StatusNotifier host such as Ubuntu’s AppIndicator extension.
 
 With a tray available, **×** hides the window and keeps an applied profile and its recording active. Closing during a trial, calibration or temporary boost requests restoration first. **Show DragonBreath** brings the dashboard back. See [tray behavior and history](docs/guide.md#desktop-and-storage).
-
-### Ubuntu screenshots · v0.2
-
-The earlier dashboard on a GL63 8RC, before the v0.3 editor and icon update.
-
-| Connected · temperature history | Disconnected · curve editor |
-|---|---|
-| ![CPU and GPU temperatures in read-only monitoring](docs/dashboard-v02.png) | ![Offline editor with the Quiet preset selected](docs/editor-v02.png) |
 
 ## Manual control and recovery
 

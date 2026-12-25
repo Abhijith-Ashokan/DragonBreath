@@ -353,7 +353,7 @@ class CloseTests(unittest.TestCase):
         a.show_runs()
         self.assertTrue(a.close_window())
         a.win.set_visible.assert_called_with(False)
-        a.run_window.set_visible.assert_called_with(False)
+        self.assertEqual(a.view.page,"History")
         a.proc.stdin.write.assert_not_called()
         a.win.get_visible.return_value=False
         a.receive(a.proc,dict(sample,cpu=35,cr=0,quiet_floor=0))
