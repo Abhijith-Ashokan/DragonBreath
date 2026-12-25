@@ -229,6 +229,48 @@ class SwitchTests(unittest.TestCase):
         a.prefs.remove('CAD')
         self.assertEqual(self.gui.DragonBreath(False).profile_name(),'Quiet · Fan stop')
 
+    def test_balanced_handoff_keeps_quiet_preferences(self):
+        a = self.a
+        a.tray_profile('Balanced')
+        self.assertIn('90 seconds', a.confirm.call_args.args[0])
+        a.confirm.call_args.args[3]()
+        a.receive(a.proc, self.auto)
+        cmd = self.commands()[-1]
+        self.assertEqual((cmd['op'], cmd['policy'],cmd['preset']), ('test','balanced','Balanced'))
+        self.assertNotIn('disable_turbo',cmd)
+        a.receive(a.proc, dict(self.auto, validated=['Balanced']))
+        self.assertEqual(a.target_operation('Balanced'),'apply')
+        a.receive(a.proc, self.quiet)
+        self.assertEqual(a.active_profile(),'Balanced')
+        self.assertEqual(a.runs.current.profile, 'Balanced')
+        a.preview_preset('Quiet')
+        self.assertEqual(a.active_profile(), 'Balanced')
+        self.assertTrue(a.allow_stop and a.disable_turbo)
+
+    def test_custom_copy_and_opt_in_require_new_approval(self):
+        a = self.a
+        a.receive(a.proc, self.auto)
+        a.preset('Balanced')
+        self.assertEqual(a.trial_label(), 'Test 90 s')
+        a.custom_copy()
+        self.assertEqual(a.policy(), 'fixed')
+        self.assertEqual(a.values[0][0], 40)
+        a.custom_changed(MagicMock(get_active=lambda:True))
+        self.assertEqual(a.policy(), 'custom-no-turbo')
+        a.prefs.save('CAD', a.values, True)
+        target=('CAD', *a.prefs.profiles()['CAD'])
+        a.select_target(target)
+        a.sample.update(approved=a.values, approved_policy='fixed')
+        self.assertEqual(a.target_operation(target), 'test')
+        a.sample['approved_policy']='custom-no-turbo'
+        self.assertEqual(a.target_operation(target), 'apply')
+        fresh=self.gui.DragonBreath(False)
+        self.assertEqual(fresh.profile_name(), 'CAD')
+        self.assertEqual(fresh.policy(), 'custom-no-turbo')
+        a.preset('Steady')
+        self.assertEqual(a.policy(), 'fixed')
+        self.assertFalse(a.custom_limit)
+
     def test_legacy_history_metadata_empty_and_new_fault_exported(self):
         a=self.a
         a.receive(a.proc,dict(self.auto,end_reason='controller_fault'))

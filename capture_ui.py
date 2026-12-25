@@ -39,7 +39,7 @@ def populate(app):
     app.power = SimpleNamespace(snapshot=lambda: dict(
         power_source='AC', cpu_freq_mhz=1840, power_profile='balanced'))
     with patch.object(demo, 'time', clock), patch.object(run_stats, 'time', clock), \
-            patch.object(run_stats, 'datetime', DemoDateTime):
+            patch.object(run_stats, 'datetime', DemoDateTime), patch.object(gui, 'datetime', DemoDateTime):
         def send(**command):
             reply = helper.request(command, True)
             reply['watts'] = 5.8

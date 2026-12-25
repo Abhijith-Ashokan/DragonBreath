@@ -48,7 +48,7 @@ XML = """<node>
 </interface></node>"""
 
 
-ACTIONS = {8: 'Automatic', 9: 'Steady', 12: 'Performance', 13: 'Cooler Boost'}
+ACTIONS = {14: 'Balanced', 8: 'Automatic', 9: 'Steady', 12: 'Performance', 13: 'Cooler Boost'}
 
 
 class Tray:
@@ -162,7 +162,7 @@ class Tray:
         entries = {}
         for key, title in ((5, self.labels[2]), (3, self.labels[0]), (4, self.labels[1]),
                            (10, None), (8, 'Automatic'), (6, 'Quiet mode'),
-                           (9, 'Steady'), (12, 'Performance'), (13, 'Cooler Boost · 60 s'),
+                           (14, 'Balanced'), (9, 'Steady'), (12, 'Performance'), (13, 'Cooler Boost · 60 s'),
                            (11, None), (7, 'Run history'), (1, 'Show DragonBreath'),
                            (2, 'Quit DragonBreath')):
             if title is None:

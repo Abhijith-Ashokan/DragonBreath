@@ -40,7 +40,7 @@ class PresetTrials:
         self.directory = directory
         self.passed = set()
         if directory is not None:
-            for name in FIXED_PRESETS:
+            for name in (*FIXED_PRESETS, profiles.BALANCED.name):
                 try:
                     if self.path(name).read_bytes() == self.receipt(name):
                         self.passed.add(name)
@@ -52,6 +52,10 @@ class PresetTrials:
 
     @staticmethod
     def receipt(name):
+        if name == profiles.BALANCED.name:
+            profile = profiles.BALANCED
+            return json.dumps([1, FW.decode(), CPU_T, GPU_T, name, profile.pair,
+                               profile.policy, profile.trial_seconds]).encode()
         # Bump the format if the fixed trial requirements change.
         return json.dumps([1, FW.decode(), CPU_T, GPU_T, name, FIXED_PRESETS[name]]).encode()
 
@@ -159,12 +163,16 @@ class Controller:
         policy = cmd.get('policy', 'fixed')
         preset = cmd.get('preset')
         profile = profiles.definition(policy, preset)
+        if profile in (profiles.BALANCED, profiles.CUSTOM_LIMITED):
+            check(action in ('test', 'apply'), 'Invalid profile operation.')
         if preset is not None:
             check(action in ('test', 'apply'), 'Unknown fixed preset.')
         disable = cmd.get('disable_turbo', False)
         check(type(disable) is bool and ('disable_turbo' not in cmd or
               (action in ('apply', 'test') and profile.direct)),
               'Only built-in Quiet can request Intel Turbo Boost control.')
+        # A distinct policy binds custom trial approval to the Turbo choice.
+        disable = disable or profile is profiles.CUSTOM_LIMITED
         if action == 'calibrate':
             check(set(cmd) == {'op'}, 'Calibration uses the built-in sequence only.')
             check(sample['cpu'] < 45 and sample['gpu'] < 45, 'Calibration requires both chips below 45 °C.')
@@ -182,7 +190,7 @@ class Controller:
             elif action == 'test':
                 self.approved = self.approved_policy = None
                 self.trials.invalidate(preset)
-        quiet = QuietPolicy() if policy == 'quiet' else None
+        quiet = QuietPolicy() if policy in ('quiet', 'balanced') else None
         effective = seq
         if policy == 'quiet-stop':
             if action == 'test':
@@ -197,7 +205,7 @@ class Controller:
         self.turbo_boot = None
         if disable:
             enabled = self.turbo.enabled() if self.turbo else None
-            check(enabled is not None, 'Intel Turbo Boost unavailable. Uncheck Disable Turbo Boost to use Quiet.')
+            check(enabled is not None, 'Intel Turbo Boost unavailable. Uncheck Disable Turbo Boost and retry.')
             if enabled:
                 self.turbo_boot = self.turbo.boot_id()
         self.calibration = None
@@ -253,7 +261,8 @@ class Controller:
         # Persist both sides before changing the first byte. A loss of power
         # can leave either value at any modified step, including during restore.
         recovery.save_profile(self.io, self.turbo_boot, kind=self.active,
-                              previous_cpu=old, cpu=target, gpu=GPU, policy=self.policy)
+                              previous_cpu=old, cpu=target, gpu=GPU, policy=self.policy,
+                              **({'preset': self.preset} if self.preset else {}))
         if self.policy == 'quiet-stop' and old[0] == 0:
             readings = self.sensors.transition_readings(sample)
             check(not temperature_fault(readings) and self.now()-now <= 3,
@@ -397,6 +406,8 @@ class Controller:
                     cause = self.quiet.trial_error(now)
             if cause or done:
                 peak = self.quiet.start_peak if action == 'test' and self.policy == 'quiet-stop' else None
+                if cause and self.profile is profiles.BALANCED:
+                    cause = cause.replace('Quiet', 'Balanced')
                 if cause and self.quiet:
                     sample['quiet_floor'] = self.quiet.floor
                 self.restore()
@@ -431,6 +442,7 @@ class Controller:
                 except Exception as error:
                     self.approved = self.approved_policy = None
                     self.restore()
+                    self.trials.invalidate(self.preset)
                     if isinstance(error, ValueError):
                         sample.update(active=action, quiet_floor=previous_floor)
                         sample['sensor_events'].append(transition_event(error))
@@ -443,14 +455,14 @@ class Controller:
         sample['warning'] = heat_warning(sample) if self.active and not temperature_fault(sample) else ''
         if self.turbo:
             sample['turbo_enabled'] = self.turbo.enabled()
-            if self.quiet and self.turbo_requested and sample['turbo_enabled'] is not False:
+            if self.active and self.turbo_requested and sample['turbo_enabled'] is not False:
                 # Never fight a power manager or drop cooling over a power setting.
                 if self.turbo_boot and sample['turbo_enabled'] is True:
                     record = dict(self.io.saved())
                     record.pop('restore_turbo_boot', None)
                     self.io.save(record)
                     self.turbo_boot = None
-                sample['warning'] = sample['warning'] or 'Turbo Boost changed or unavailable. Quiet fan control is still active.'
+                sample['warning'] = sample['warning'] or f'Turbo Boost changed or unavailable. {self.profile.name} fan control is still active.'
         if fault_sample:
             sample['fault_sample'] = fault_sample
         if end_reason:

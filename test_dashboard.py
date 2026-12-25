@@ -132,6 +132,27 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(app.display_row(0)[0], 0)
         app.command.assert_not_called()
 
+    def test_preview_and_tooltips_follow_the_right_profile(self):
+        app = self.app
+        app.preview_preset('Balanced')
+        self.assertEqual(app.active_profile(), 'Quiet')
+        self.assertEqual(app.view.banner._profile_color, 'Quiet')
+        self.assertEqual(app.display_row(0)[0], 31)
+        self.assertIn('31%', app.curve_tooltip(700, 50))
+        self.assertIn('1,770 RPM', app.live_tip(720, 688))
+        self.assertIn('0 RPM', app.live_tip(720, 714, mini=True))
+        self.assertIsNone(app.live_tip(720, 0))
+        app.sample['warning'] = 'Check cooling'
+        app.refresh()
+        self.assertIsNone(app.view.banner._profile_color)
+        self.assertEqual(len(app.stamps), 60)
+        app.stamps.clear()
+        app.stamps.append(self.capture.datetime.now())
+        app.refresh()
+        app.view.samples.set_text.assert_any_call('Collecting samples · 1/60')
+        from dashboard import run_tip
+        self.assertIn('+48 s', run_tip(app.runs.current, 720, 688))
+
     def test_quiet_reference_keeps_all_seven_points(self):
         import cairo
         import plots

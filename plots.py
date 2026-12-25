@@ -141,12 +141,54 @@ def draw_history(c,w,h,samples,gpu,dark,temperature):
     c.restore()
 
 
-def draw_series(c, w, h, data, dark, temperature, capacity=60):
+def bounds(width, mini=False):
+    return (6, width-6) if mini else (60, width-32)
+
+
+def sample_index(width, x, count, capacity=60, mini=False):
+    """Match the right-aligned plot. Empty slots have no sample to show."""
+    left, right = bounds(width, mini)
+    if not count or right <= left or x < left-4 or x > right+4:
+        return None
+    slot = round((max(left, min(x, right))-left) * (capacity-1) / (right-left))
+    index = slot - (capacity-count)
+    return index if 0 <= index < count else None
+
+
+def time_ticks(width, stamps, capacity):
+    """Use actual sample slots and keep each label clear of its neighbours."""
+    if not stamps:
+        return
+    left, right = bounds(width)
+    span = (right-left) * (len(stamps)-1) / (capacity-1)
+    intervals = min(4, len(stamps)-1, int(span/75))
+    for n in range(intervals+1):
+        offset = round((len(stamps)-1) * (intervals-n) / max(1,intervals))
+        yield right - (right-left) * offset / (capacity-1), stamps[-1-offset].strftime('%H:%M:%S')
+
+
+def sample_tip(stamp, cpu, cr, gpu, gr):
+    def reading(value, unit):
+        return '—' if value is None else f'{value:,} {unit}'
+    return (stamp.strftime('%Y-%m-%d  %H:%M:%S') +
+            f"\nCPU   {reading(cpu, '°C')}   ·   {reading(cr, 'RPM')}" +
+            f"\nGPU   {reading(gpu, '°C')}   ·   {reading(gr, 'RPM')}")
+
+
+def curve_tip(speeds, temps, chip, index):
+    low = temps[index-1]+1 if index else None
+    band = (f'Up to {temps[0]}' if not index else
+            f'{low}–{temps[index]}' if index < len(temps) else f'{low} and above')
+    return f'{chip}  ·  {band} °C  ·  {speeds[index]}%'
+
+
+def draw_series(c, w, h, data, dark, temperature, capacity=60, stamps=None):
     """Two independent traces share one scale. Missing readings break the line."""
     if w < 160 or h < 70:
         return
     c.save()
-    left, right, top, bottom = 60, w - 24, 12, h - 26
+    left, right = bounds(w)
+    top, bottom = 12, h - 26
     values = [value for row in data for value in row if value is not None]
     if temperature:
         lo = max(0, (min(values, default=30) // 10 - 1) * 10)
@@ -165,10 +207,14 @@ def draw_series(c, w, h, data, dark, temperature, capacity=60):
         c.stroke()
         c.set_source_rgba(*ink, .77)
         caption(c, 26, y, f'{value:,.0f}' + (' °C' if temperature else ''), 11)
-    ticks = min(4, capacity - 1)
-    for index in range(ticks + 1):
-        count = round((capacity-1) * (ticks-index) / ticks)
-        caption(c, left + index * (right-left)/ticks, h-9, f'-{count}' if count else 'Latest', 11)
+    if stamps is not None:
+        for x, stamp in time_ticks(w, stamps, capacity):
+            caption(c, x, h-9, stamp, 11)
+    else:
+        ticks = min(4, capacity - 1)
+        for index in range(ticks + 1):
+            count = round((capacity-1) * (ticks-index) / ticks)
+            caption(c, left + index * (right-left)/ticks, h-9, f'-{count}' if count else 'Latest', 11)
     for chip, row in enumerate(data):
         hue, _ = colors(chip, dark)
         points = []

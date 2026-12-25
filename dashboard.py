@@ -1,7 +1,8 @@
 """Desktop presentation. Navigation never starts, stops or replaces a session."""
+from datetime import datetime, timedelta
 from gi.repository import Gtk, Adw, GLib, Pango
 
-from plots import draw_series
+from plots import draw_series, sample_index, sample_tip
 from version import VERSION
 
 CSS = b"""
@@ -21,7 +22,8 @@ CSS = b"""
 .gl-wrap {padding: 7px 10px; border-radius: 9px; background: alpha(@window_fg_color,0.055);}
 .gl-rail {padding: 22px 12px 18px; background: alpha(@window_fg_color,0.035);}
 .gl-rail button {padding: 11px 14px; border-radius: 10px;}
-.gl-banner {padding: 12px 16px; background: alpha(#d34152,0.085); border: 1px solid alpha(#dd5362,0.26); border-radius: 13px;}
+.gl-banner {padding: 12px 16px; background: alpha(@window_fg_color,0.04); border: 1px solid alpha(@window_fg_color,0.12); border-radius: 13px;}
+.gl-banner.error {background: alpha(#d34152,0.13); border-color: #db4358;}
 .gl-rail button.gl-selected, button.gl-selected {background: alpha(#dc485b,0.15); color: #aa2335;}
 button.gl-choice {padding: 10px 12px; border: 1px solid transparent;}
 button.gl-choice.gl-selected {border-color: #df596a;}
@@ -38,6 +40,33 @@ button.gl-choice.gl-selected {border-color: #df596a;}
 .gl-small .gl-card {padding: 9px 12px;}
 .gl-small .gl-banner {padding: 8px 12px;}
 """
+
+# (accent, foreground on light, foreground on dark)
+ACCENTS = {
+    'Automatic': ('#518adb', '#215494', '#8dc0ff'),
+    'Quiet': ('#20aa93', '#006457', '#5addc5'),
+    'Balanced': ('#9370ed', '#633bb1', '#c4aaff'),
+    'Steady': ('#269cb5', '#00617c', '#75d9f1'),
+    'Performance': ('#e0515d', '#a72133', '#ff8993'),
+    'Custom': ('#cd9024', '#7b5100', '#f4c674'),
+    'Cooler Boost': ('#ef813c', '#913c00', '#ffa56b'),
+}
+for mode, (accent, light, dark) in ACCENTS.items():
+    token = 'mode-' + mode.lower().replace(' ', '-')
+    CSS += (f'.gl-banner.{token} {{background: alpha({accent},0.09); border-color: alpha({accent},0.38);}}'
+            f'label.{token} {{color: {light};}} .gl-dark label.{token} {{color: {dark};}}\n').encode()
+
+
+def profile_color(widget, active):
+    previous = getattr(widget, '_profile_color', None)
+    if previous == active:
+        return
+    if previous in ACCENTS:
+        widget.remove_css_class('mode-' + previous.lower().replace(' ', '-'))
+    if active in ACCENTS:
+        widget.add_css_class('mode-' + active.lower().replace(' ', '-'))
+    widget._profile_color = active
+
 
 PAGES = ('Dashboard', 'Fan control', 'History', 'Settings')
 ICONS = ('view-grid-symbolic', 'power-profile-balanced-symbolic', 'document-open-recent-symbolic',
@@ -116,6 +145,33 @@ def value_strip(names):
     return strip, values
 
 
+def hover_readings(graph, lookup):
+    def query(area, x, y, keyboard, tooltip):
+        text = None if keyboard else lookup(area.get_width(), x)
+        if not text:
+            return False
+        tooltip.set_text(text)
+        return True
+    graph.set_has_tooltip(True)
+    graph.connect('query-tooltip', query)
+
+
+def run_stamp(run, row):
+    start = datetime.fromisoformat(run.started)
+    try:
+        return start + timedelta(seconds=row[0])
+    except OverflowError:
+        return start
+
+
+def run_tip(run, width, x):
+    rows = run.trace
+    index = sample_index(width, x, len(rows), max(2, len(rows)))
+    if index is not None:
+        row = rows[index]
+        return sample_tip(run_stamp(run, row), row[1], row[3], row[4], row[5]) + f'  ·  +{row[0]} s'
+
+
 def run_graph(run):
     # The retained trace is bounded even when the CSV archive spans many hours.
     graph = Gtk.DrawingArea(content_height=125, hexpand=True)
@@ -124,9 +180,10 @@ def run_graph(run):
         rows = run.trace
         data = [[row[col] for row in rows] for col in (3, 5)]
         draw_series(context, width, height, data, Adw.StyleManager.get_default().get_dark(),
-                    False, capacity=max(2, len(rows)))
+                    False, capacity=max(2, len(rows)), stamps=[run_stamp(run, row) for row in rows])
 
     graph.set_draw_func(paint)
+    hover_readings(graph, lambda width, x: run_tip(run, width, x))
     return graph
 
 
@@ -238,13 +295,15 @@ class Dashboard:
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.trend = Gtk.DrawingArea(content_height=138, hexpand=True, vexpand=True)
         self.trend.set_draw_func(self.draw)
+        hover_readings(self.trend, app.live_tip)
+        self.samples = label('Waiting for samples', 'dim-label gl-note')
         self.graph_title = label('Fan speed', 'heading', True)
         rpm = Gtk.ToggleButton(label='RPM')
         rpm.set_group(app.history)
         rpm.set_active(True)
         self.chart = add(box(True, 6, ('card', 'gl-card')),
                          add(box(False, 14), self.graph_title, chart_key(),
-                             label('Last 60 samples', 'dim-label gl-note'),
+                             self.samples,
                              add(box(False, 0, ('linked',)), rpm, app.history)), self.trend)
         self.strip, self.power = value_strip(POWER_FIELDS)
         self.strip.add_css_class('card')
@@ -312,7 +371,7 @@ class Dashboard:
     def draw(self, area, context, width, height):
         temp = self.app.history.get_active()
         data = self.app.temps if temp else self.app.hist
-        draw_series(context, width, height, data, self.style.get_dark(), temp)
+        draw_series(context, width, height, data, self.style.get_dark(), temp, stamps=self.app.stamps)
 
     def show(self, page):
         if self.compact and page != 'Dashboard':
@@ -388,11 +447,17 @@ class Dashboard:
         else:
             name = active or ('External mode' if sample else 'Connecting…' if app.proc else 'Offline')
         self.status.set_text(name+' is active' if active and not sample.get('pending') else name)
-        highlight(self.banner, bool(sample.get('warning') or sample.get('pending')), 'error')
+        warning = bool(sample.get('warning') or sample.get('pending'))
+        highlight(self.banner, warning, 'error')
+        for widget in (self.banner, self.status, self.active):
+            profile_color(widget, None if warning else active)
+        count = len(app.stamps)
+        self.samples.set_text('Last 60 samples' if count == 60 else
+                              f'Collecting samples · {count}/60' if count else 'Waiting for samples')
         self.active.set_text(name)
         self.open_editor.set_label('View fan curve' if mode=='apply' else 'Fan control')
         self.detail.set_text(('Fan stop allowed' if app.allow_stop else 'Continuous airflow')
-                             if active == 'Quiet' else 'Firmware control' if active == 'Automatic'
+                             if active == 'Quiet' else 'Continuous airflow' if active == 'Balanced' else 'Firmware control' if active == 'Automatic'
                              else 'Connect to monitor' if not app.proc else 'Demo' if app.demo else 'GL63 8RC')
         self.syncing = True
         try:

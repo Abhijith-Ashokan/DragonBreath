@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Unprivileged GNOME frontend."""
 import collections
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ from gi.repository import Adw, Gtk, Gdk, GLib, Gio
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import controller as core
-from plots import adjust, drag_values, draw_curve, draw_history, hit_test
+from plots import adjust, drag_values, draw_curve, draw_history, hit_test, sample_index, sample_tip, curve_tip
 from preferences import Preferences, atomic_output
 from diagnostics import csv_snapshot, write_csv, checked, display
 from tray import Tray
@@ -27,10 +28,20 @@ from sleep_guard import SleepGuard
 from power_status import PowerStatus
 from version import VERSION
 
-from dashboard import (CSS, Dashboard, add, box, button, chart_key, highlight, label,
+from dashboard import (CSS, Dashboard, add, box, button, chart_key, highlight, label, hover_readings, profile_color,
                        note as small_note, run_graph, run_values, value_strip, wrapping_label)
 
 PROFILES = core.profiles.editor_profiles()
+
+BALANCED_NOTICE = ('\n\nBalanced starts at 40%, checks rotation and keeps at least 31% CPU airflow. '
+                   'The GPU curve and system Turbo setting stay unchanged.')
+CUSTOM_NOTICE = ('\n\nThis custom profile disables Intel Turbo Boost for all apps during the trial or run. '
+                 'DragonBreath restores the previous setting when it ends.')
+
+
+def limited_target(target):
+    return isinstance(target,tuple) and len(target)==3 and target[2] is True
+
 
 class DragonBreath(Adw.Application):
     def __init__(self,demo=False,start_in_tray=False):
@@ -39,6 +50,7 @@ class DragonBreath(Adw.Application):
         self.demo=demo
         self.win=self.proc=self.sample=None
         self.control=self.closing=self.waiting=False
+        self.stamps=collections.deque(maxlen=60)
         self.hist=[collections.deque(maxlen=60) for _ in range(2)]
         self.temps=[collections.deque(maxlen=60) for _ in range(2)]
         self.demo_config=tempfile.TemporaryDirectory() if demo else None
@@ -49,6 +61,7 @@ class DragonBreath(Adw.Application):
         self.guard=SleepGuard(self.prepare_sleep)
         self.requests=collections.deque()
         self.saved_profile=None
+        self.custom_limit=False
         self.preview = None
         self.compare = []
         self.view = None
@@ -70,16 +83,17 @@ class DragonBreath(Adw.Application):
         try:
             name,self.allow_stop,self.disable_turbo=self.prefs.choices()
             if name not in PROFILES:
-                pair=self.prefs.load().get(name)
-                if pair:
-                    self.saved_profile=(name,pair)
+                entry=self.prefs.profiles().get(name)
+                if entry:
+                    self.saved_profile=(name,*entry)
+                    self.custom_limit=entry[1]
                 else:
                     name='Quiet'
         except (OSError,ValueError,RecursionError):
             self.settings_ok=False
             name,self.allow_stop,self.disable_turbo='Quiet',True,True
         self.chosen=name
-        self.adaptive=name=='Quiet'
+        self.adaptive=name in ('Quiet','Balanced')
         pair=self.saved_profile[1] if self.saved_profile else PROFILES[name]
         self.values=[row[:] for row in pair]
         self.last=0
@@ -147,6 +161,7 @@ class DragonBreath(Adw.Application):
             r=label('— RPM','gl-rpm')
             plot=Gtk.DrawingArea(content_height=36,hexpand=True)
             plot.set_draw_func(self.render,i)
+            hover_readings(plot, lambda w,x: self.live_tip(w,x,mini=True))
             self.metrics.append((t,r,plot))
             summary=label('','gl-note gl-pct')
             summary.set_visible(False)
@@ -187,7 +202,7 @@ class DragonBreath(Adw.Application):
         self.tab.connect('toggled',self.switch,0)
         self.tab2.connect('toggled',self.switch,1)
         tabs=add(box(False,0,('linked',)),self.tab,self.tab2)
-        self.library=button('Profiles…',self.profiles)
+        self.library=button('Custom profiles…',self.profiles)
         row=add(box(),label('Fan curves','title-3',True),self.library,tabs)
         self.description=label('','gl-note dim-label')
         self.description.set_wrap(True)
@@ -195,7 +210,7 @@ class DragonBreath(Adw.Application):
         self.precise=Gtk.ToggleButton(label='Fine tune',valign=Gtk.Align.CENTER)
         self.precise.connect('toggled',self.show_scales)
         self.plot=Gtk.DrawingArea(content_height=176,hexpand=True,vexpand=True,focusable=True)
-        self.plot.set_tooltip_text('Drag a point vertically. Use left and right to select a point, up and down to edit.')
+        hover_readings(self.plot,self.curve_tooltip)
         drag=Gtk.GestureDrag.new()
         drag.set_button(1)
         drag.connect('drag-begin',self.begin_drag)
@@ -235,11 +250,14 @@ class DragonBreath(Adw.Application):
         self.turbo_toggle=Gtk.CheckButton(label='Disable Turbo Boost',active=self.disable_turbo)
         self.turbo_toggle.connect('toggled',self.turbo_changed)
         self.turbo_toggle.set_tooltip_text('Quiet only · Limit CPU boost for all apps during this run. Restore the prior setting on exit.')
+        self.custom_toggle=Gtk.CheckButton(label='Disable Turbo Boost for this custom curve')
+        self.custom_toggle.connect('toggled', self.custom_changed)
+        self.custom_toggle.set_tooltip_text('Applies to all apps. Save under a new name to remember this choice.')
         self.quiet_settings=add(box(),self.stop_toggle,self.turbo_toggle)
         details=add(box(),self.description,self.precise)
         chart=add(box(True,8,('card','gl-card')),row,self.plot,self.knobs)
         self.editor=add(box(True,10), label('SELECTED FOR PREVIEW','gl-kicker dim-label'),
-                        self.choose,chart,details,self.quiet_settings)
+                        self.choose,chart,details,self.quiet_settings,self.custom_toggle)
         self.boost=button('Cooler Boost · 60 s',lambda:self.request_switch('Cooler Boost')
                           if self.can_switch() else self.ask('boost'))
         self.restore=button('Restore original',lambda:self.command('restore'),'gl-action')
@@ -352,9 +370,12 @@ class DragonBreath(Adw.Application):
             return 'Quiet · Fan stop'
         if self.policy()=='quiet':
             return 'Quiet · Continuous'
-        if self.saved_profile and self.saved_profile[1]==self.values:
+        if self.policy()=='balanced':
+            return 'Balanced'
+        if (self.saved_profile and self.saved_profile[1]==self.values
+                and self.custom_limit==limited_target(self.saved_profile)):
             return self.saved_profile[0]
-        if self.values==[list(core.CPU),list(core.GPU)]:
+        if not self.saved_profile and not self.custom_limit and self.values==[list(core.CPU),list(core.GPU)]:
             return 'Stored'
         return self.fixed_preset() or 'Custom'
 
@@ -489,21 +510,21 @@ class DragonBreath(Adw.Application):
             trace.set_visible(bool(run.trace))
             text=label('','monospace gl-note')
             text.set_selectable(True)
-            note=label('Newest first · Temperatures in °C · Min % is the Quiet CPU minimum.','dim-label gl-note')
+            note=label('Newest first · Temperatures in °C · Min % is the adaptive CPU minimum.','dim-label gl-note')
             note.set_wrap(True)
             scroll=Gtk.ScrolledWindow(min_content_height=170,hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
             scroll.set_child(text)
             header=label('     s    EC  Intel CPU RPM    GPU GPU RPM  Min %','monospace gl-note')
             if run.diagnostics:
                 header.set_visible(False)
-                note.set_text('Newest first · Temperatures in °C · Raw and checked RPM · EC% is reported before the update · Min% is the new Quiet minimum · W is CPU package power')
+                note.set_text('Newest first · Temperatures in °C · Raw and checked RPM · EC% is reported before the update · Min% is the new adaptive minimum · W is CPU package power')
             trace.set_child(add(box(True,4),note,header,scroll))
             trace.connect('notify::expanded',lambda exp,_,r=run,out=text:
                           out.set_text(r.trace_text()) if exp.get_expanded() else None)
             trend=Gtk.Expander(label='Fan speed graph')
             graph=run_graph(run)
             trend.set_child(add(box(True,4),chart_key(),
-                                small_note('Raw RPM · Last 180 samples at most · Horizontal axis in samples'),graph))
+                                small_note('Raw RPM · Up to 180 samples · Run time at each sample'),graph))
             trend.set_visible(bool(run.trace))
             fields=(title,date,cpu,gpu,trace,text,overview,stats,events,event_text,graph)
             if run is self.runs.current:
@@ -519,6 +540,8 @@ class DragonBreath(Adw.Application):
     def fill_run(self,run,fields):
         title,date,cpu,gpu,trace,text,overview,stats,events,event_text,graph=fields
         graph.queue_draw()
+        if graph.get_mapped():
+            graph.trigger_tooltip_query()
         if run.fan is not None:
             info=run.fan.details()
             if run.diagnostics:
@@ -562,6 +585,22 @@ class DragonBreath(Adw.Application):
                 self.fill_run(run,self.live_log)
                 self.refresh_comparison()
 
+    def live_tip(self,width,x,mini=False):
+        index=sample_index(width,x,len(self.stamps),mini=mini)
+        if index is not None:
+            return sample_tip(self.stamps[index],self.temps[0][index],self.hist[0][index],
+                              self.temps[1][index],self.hist[1][index])
+
+    def curve_tooltip(self,width,x):
+        if not width or not 0 <= x < width or self.drag:
+            return None
+        chip=self.selected
+        text=curve_tip(self.display_row(chip),(core.CPU_T,core.GPU_T)[chip],
+                       ('CPU','GPU')[chip],int(x*7/width))
+        if self.editable() and not self.preview:
+            text+='\nDrag vertically or use the arrow keys to edit.'
+        return text
+
     def render(self,area,ctx,w,h,i):
         k=self.selected if i==2 else i
         dark=Adw.StyleManager.get_default().get_dark()
@@ -569,7 +608,7 @@ class DragonBreath(Adw.Application):
             focus=self.drag[1] if self.drag else self.hover
             if focus is None and self.plot.has_focus():
                 focus=self.focus_step
-            quiet = self.preview=='Quiet' if self.preview else self.policy()!='fixed'
+            quiet = self.preview in ('Quiet','Balanced') if self.preview else self.is_adaptive()
             draw_curve(ctx,w,h,self.display_row(k),(core.CPU_T,core.GPU_T)[k],k,dark,focus,
                        running=core.QUIET_IDLE if quiet and k==0 else None)
         else:
@@ -587,7 +626,7 @@ class DragonBreath(Adw.Application):
 
     def rollover(self,motion,x,y):
         if not self.drag:
-            self.hover=self.hit(x,y)
+            self.hover=self.hit(x,y) if self.editable() and not self.preview else None
             self.plot.set_cursor_from_name('ns-resize' if self.hover is not None else 'default')
             self.plot.queue_draw()
 
@@ -597,7 +636,7 @@ class DragonBreath(Adw.Application):
 
     def begin_drag(self,gesture,x,y):
         j=self.hit(x,y)
-        if j is None or not self.editable():
+        if j is None or not self.editable() or self.preview:
             gesture.set_state(Gtk.EventSequenceState.DENIED)
             return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
@@ -621,7 +660,7 @@ class DragonBreath(Adw.Application):
 
     def end_drag(self,gesture,dx,dy):
         self.move_drag(gesture,dx,dy)
-        self.adaptive=self.policy()!='fixed'
+        self.adaptive=self.is_adaptive()
         self.drag=None
         self.sync()
         self.leave_plot()
@@ -636,7 +675,7 @@ class DragonBreath(Adw.Application):
             self.leave_plot()
 
     def key_step(self,keys,key,code,mods):
-        if not self.editable():
+        if not self.editable() or self.preview:
             return False
         if key==Gdk.KEY_Escape:
             self.cancel_drag()
@@ -686,7 +725,9 @@ class DragonBreath(Adw.Application):
     def active_profile(self):
         sample=self.sample or {}
         if sample.get('active')=='apply':
-            return 'Quiet' if 'quiet_floor' in sample else self.fixed_preset() or 'Custom'
+            if 'quiet_floor' in sample:
+                return 'Balanced' if self.policy()=='balanced' else 'Quiet'
+            return self.fixed_preset() or 'Custom'
         if sample.get('active')=='boost':
             return 'Cooler Boost'
         if (not sample.get('active') and not sample.get('pending') and sample.get('original')
@@ -752,9 +793,10 @@ class DragonBreath(Adw.Application):
             if not self.control:
                 body+='Ubuntu will request administrator access. '
             if op=='test':
-                title='Test '+name+' for 30 seconds?'
+                seconds=90 if target=='Balanced' else 30
+                title=f'Test {name} for {seconds} seconds?'
                 body+='Stay at idle during the trial. After a successful test, choose Apply profile.'
-                action='Test 30 s'
+                action=f'Test {seconds} s'
             elif op=='boost':
                 title='Run Cooler Boost for 60 seconds?'
                 body+='This returns to Automatic when the timer ends.'
@@ -770,8 +812,12 @@ class DragonBreath(Adw.Application):
             body+=' Stay nearby and check fan rotation. Restore before sleep or shutdown.'
             if target=='Quiet':
                 body+=self.turbo_detail()
-            elif self.active_profile()=='Quiet':
-                body+=' Ending Quiet also restores the previous Turbo setting.'
+            elif limited_target(target):
+                body+=CUSTOM_NOTICE
+            elif target=='Balanced':
+                body+=BALANCED_NOTICE
+            if switching and (self.active_profile()=='Quiet' or self.custom_limit):
+                body+=' Any previous Turbo change owned by DragonBreath is restored first.'
         token=self.tray_prompt=object()
         self.update_tray_quiet()
 
@@ -869,11 +915,12 @@ class DragonBreath(Adw.Application):
 
     def profiles(self):
         try:
-            saved=self.prefs.load()
+            saved=self.prefs.profiles()
         except (OSError,ValueError) as err:
             self.info('Profiles unavailable',str(err))
             return
-        d=self.alert('Fan profiles','Demo saves fixed curves for this session only.' if self.demo else 'Saved profiles use fixed curves. Choose the Quiet preset to use adaptive timing.')
+        d=self.alert('Custom profiles','Demo saves fixed curves for this session only.' if self.demo else
+                     'Save both fan curves and the custom Turbo choice. Each combination needs a 30-second test.')
         d.add_response('close','Close')
         d.set_close_response('close')
         pane=box(True,10)
@@ -884,20 +931,20 @@ class DragonBreath(Adw.Application):
             if not self.editable():
                 status.set_text('End the active run before saving edits.')
                 return
-            if self.policy()!='fixed':
-                status.set_text('Quiet is built in. Only fixed curves can be saved here.')
+            if self.is_adaptive() or self.preview:
+                status.set_text('Choose Edit a copy first to create fixed curves.')
                 return
             try:
                 key=name.get_text().strip()
-                self.prefs.save(key,self.values)
-                self.select_target((key,[row[:] for row in self.values]))
+                self.prefs.save(key,self.values,self.custom_limit)
+                self.select_target((key,[row[:] for row in self.values],self.custom_limit))
             except (OSError,ValueError) as err:
                 status.set_text(str(err))
                 return
             d.close()
         def load(key):
             d.close()
-            target=(key,saved[key])
+            target=(key,*saved[key])
             if self.editable():
                 self.select_target(target)
             elif self.can_switch():
@@ -913,11 +960,16 @@ class DragonBreath(Adw.Application):
         def delete(key):
             d.close()
             self.confirm('Remove this profile?',key,'Remove',lambda:remove(key))
-        add(pane,add(box(),name,button('Save',save,'suggested-action')),status)
+        def copy():
+            d.close()
+            self.custom_copy()
+        if self.editable():
+            pane.append(button('Edit a copy as Custom',copy))
+            add(pane,add(box(),name,button('Save',save,'suggested-action')),status)
         if saved:
             listing=box(True,6)
             for key in sorted(saved,key=str.casefold):
-                title=label(key,expand=True)
+                title=label(key+(' · Turbo off' if saved[key][1] else ''),expand=True)
                 title.set_wrap(True)
                 listing.append(add(box(),title,button('Load',lambda k=key:load(k)),
                                    button('Remove',lambda k=key:delete(k))))
@@ -927,6 +979,24 @@ class DragonBreath(Adw.Application):
             pane.append(scroll)
         d.set_extra_child(pane)
         self.show_alert(d)
+
+    def custom_copy(self):
+        if not self.editable():
+            return
+        pair=[list(self.display_row(i)) for i in range(2)]
+        if pair[0][0]==core.QUIET_IDLE:
+            pair[0][0]=core.CPU[1]
+        self.preview=self.saved_profile=self.drag=None
+        self.chosen='Custom'
+        self.custom_limit=False
+        self.adaptive=False
+        self.values=pair
+        self.sync()
+
+    def custom_changed(self,widget):
+        if self.editable() and not self.updating and not self.is_adaptive() and not self.fixed_preset():
+            self.custom_limit=widget.get_active()
+            self.refresh()
 
     def remember_choice(self):
         if self.settings_ok:
@@ -956,11 +1026,18 @@ class DragonBreath(Adw.Application):
         return '\n\nQuiet will leave Intel Turbo Boost unchanged.'
 
     def policy(self):
-        if not self.adaptive or self.values!=PROFILES['Quiet']:
-            return 'fixed'
-        return 'quiet-stop' if self.allow_stop else 'quiet'
+        if self.adaptive and self.values==PROFILES['Quiet']:
+            if self.chosen=='Balanced':
+                return 'balanced'
+            return 'quiet-stop' if self.allow_stop else 'quiet'
+        return 'custom-no-turbo' if self.custom_limit else 'fixed'
+
+    def is_adaptive(self):
+        return self.policy() in ('quiet','quiet-stop','balanced')
 
     def trial_label(self):
+        if self.policy()=='balanced':
+            return core.profiles.BALANCED.trial_label
         return core.profiles.definition(self.policy()).trial_label
 
     def display_row(self,i):
@@ -987,16 +1064,17 @@ class DragonBreath(Adw.Application):
             scale.set_range(floors[j],100)
             scale.set_value(self.display_row(i)[j])
             pct.set_text(str(self.display_row(i)[j])+'%')
-            if i==0 and j==0 and self.policy()!='fixed':
-                scale.set_tooltip_text('31% is exclusive to Quiet. Editing switches to fixed curves.')
+            if i==0 and j==0 and self.is_adaptive():
+                scale.set_tooltip_text('31% requires Quiet or Balanced. Editing switches to fixed curves.')
             else:
                 scale.set_tooltip_text('Idle fan off or ≥ '+str(floors[1])+'%' if j==0 else 'Minimum '+str(floors[j])+'%')
+        self.custom_toggle.set_active(self.custom_limit)
         self.updating=False
         self.plot.queue_draw()
         self.refresh()
 
     def slide(self,scale,j):
-        if self.updating or not self.editable():
+        if self.updating or not self.editable() or self.preview:
             return
         i=self.selected
         self.values[i]=adjust(self.values[i],(core.CPU,core.GPU)[i],j,scale.get_value())
@@ -1024,7 +1102,7 @@ class DragonBreath(Adw.Application):
                     and 10<=s['cpu']<70 and 10<=s['gpu']<65)
 
     def fixed_preset(self):
-        if (not self.saved_profile and self.chosen in core.FIXED_PRESETS
+        if (not self.saved_profile and not self.custom_limit and self.chosen in core.FIXED_PRESETS
                 and self.values==PROFILES[self.chosen]):
             return self.chosen
         return None
@@ -1038,6 +1116,7 @@ class DragonBreath(Adw.Application):
             return 'apply'
         if not self.sample:
             return 'check'
+        policy='balanced' if target=='Balanced' else 'custom-no-turbo' if limited_target(target) else 'fixed'
         if isinstance(target,tuple):
             pair=target[1]
         else:
@@ -1045,14 +1124,15 @@ class DragonBreath(Adw.Application):
                 return 'apply'
             pair=PROFILES[target]
         return ('apply' if self.sample.get('approved')==pair and
-                self.sample.get('approved_policy')=='fixed' else 'test')
+                self.sample.get('approved_policy')==policy else 'test')
 
     def select_target(self,target):
         self.preview=None
         self.drag=None
         self.saved_profile=target if isinstance(target,tuple) else None
-        self.chosen,pair=target if self.saved_profile else (target,PROFILES[target])
-        self.adaptive=target=='Quiet'
+        self.chosen,pair=target[:2] if self.saved_profile else (target,PROFILES[target])
+        self.custom_limit=limited_target(target)
+        self.adaptive=target in ('Quiet','Balanced')
         self.values=[row[:] for row in pair]
         self.remember_choice()
         self.sync()
@@ -1094,8 +1174,8 @@ class DragonBreath(Adw.Application):
         s=self.sample or {}
         active=s.get('active')
         self.update_tray_quiet()
-        preset='Quiet' if self.policy()!='fixed' else self.fixed_preset() or 'Custom'
-        if self.values==[list(core.CPU),list(core.GPU)]:
+        preset=self.chosen if self.is_adaptive() else self.fixed_preset() or 'Custom'
+        if not self.saved_profile and not self.custom_limit and self.values==[list(core.CPU),list(core.GPU)]:
             preset='Stored'
         switch_ready=self.can_switch()
         if self.view:
@@ -1104,20 +1184,23 @@ class DragonBreath(Adw.Application):
         for name,(b,sub) in self.presets.items():
             highlight(b, name==selected)
             current=name==self.active_profile()
-            highlight(sub,current,'gl-gpu')
+            profile_color(sub,name if current else None)
             sub.set_text('Active' if current else 'Firmware' if name=='Automatic' else
-                         'Adaptive' if name=='Quiet' else 'Validated' if name in s.get('validated',[]) else 'Fixed curve')
+                         'Validated' if name in s.get('validated',[]) else
+                         'Adaptive' if name in ('Quiet','Balanced') else 'Fixed curve')
         switching=bool(self.preview and active=='apply' and self.preview!=self.active_profile())
         self.switch_button.set_visible(switching)
         self.switch_button.set_sensitive(switch_ready and switching)
         if switching:
             op=self.target_operation(self.preview)
             self.switch_button.set_label('Restore Automatic' if op=='restore' else
-                                         'Test '+self.preview+' · 30 s' if op=='test' else 'Switch to '+self.preview)
+                                         'Test '+self.preview+(' · 90 s' if self.preview=='Balanced' else ' · 30 s') if op=='test' else 'Switch to '+self.preview)
         self.trial.set_visible(not self.preview and not active)
         self.apply.set_visible(not self.preview and not active)
         self.precise.set_visible(not self.preview)
         self.knobs.set_visible(not self.preview and self.precise.get_active())
+        self.custom_toggle.set_visible(selected in ('Custom','Stored'))
+        self.custom_toggle.set_sensitive(self.editable() and not self.drag)
         self.quiet_settings.set_visible(selected=='Quiet')
         self.stop_toggle.set_visible(selected=='Quiet')
         fan_stop=self.allow_stop if selected=='Quiet' else self.policy()=='quiet-stop'
@@ -1132,8 +1215,9 @@ class DragonBreath(Adw.Application):
             'Quiet':('46–50 °C for 3 s · 31% running · Stop after cooling to 41 °C' if fan_stop else
                      '31% at idle after a 40% start · Higher speeds above 50 °C · GPU curve unchanged.'),
             'Stored':'Fixed factory curves. Select Quiet for adaptive timing.',
+            'Balanced':'40% start, then 31% at idle · Continuous CPU airflow · System Turbo setting retained.',
             'Steady':'Keeps the CPU at 40% through the first step. GPU stays on its stored curve.',
-            'Performance':'Both fans run at idle and rise to 100% at the top step.',
+            'Performance':'CPU 42% and GPU 53% at idle · Both rise to 100% · System Turbo setting retained.',
             'Custom':'Edited speeds. The next steps rise automatically when needed.'}[preset])
         ok=bool(s and self.control and not self.waiting)
         ready=bool(ok and not active and not s['pending'] and s['original'] and
@@ -1149,7 +1233,7 @@ class DragonBreath(Adw.Application):
         self.trial.set_sensitive(trial_ready)
         self.boost.set_sensitive(ready or switch_ready)
         approved=s.get('approved')==self.values and s.get('approved_policy')==self.policy()
-        approved=approved or self.fixed_preset() in s.get('validated',[])
+        approved=approved or preset in s.get('validated',[])
         direct=self.policy() in ('quiet','quiet-stop')
         self.apply.set_sensitive(bool(ready and (direct or approved)))
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
@@ -1162,8 +1246,9 @@ class DragonBreath(Adw.Application):
                                      if self.control else 'Minimize monitoring to the system tray')
         self.knobs.set_sensitive(self.editable() and not self.preview)
         self.plot.set_focusable(self.editable() and not self.preview)
-        self.plot.set_sensitive(self.editable() and not self.preview)
-        if not self.editable():
+        # Keep the read-only curve available for pointer inspection.
+        self.plot.set_sensitive(True)
+        if not self.editable() or self.preview:
             self.drag=None
             self.hover=None
         if active=='calibrate':
@@ -1188,8 +1273,8 @@ class DragonBreath(Adw.Application):
             hint=f'To unlock Apply, finish {trial} with these exact settings.'
         elif ready:
             hint='Trial passed. Check the readings before applying.'
-        elif self.policy()!='fixed':
-            hint='Editing or loading switches to fixed curves. Only Quiet supports 31%.'
+        elif self.is_adaptive():
+            hint='Editing or loading switches to fixed curves. Only Quiet and Balanced support 31%.'
         else:
             hint='Drag points up or down. Test both curves before applying.'
         if not self.settings_ok:
@@ -1283,7 +1368,14 @@ class DragonBreath(Adw.Application):
         detail=('Simulation only.' if self.demo else
              'This changes the embedded controller. Stay nearby and stop if cooling behaves unexpectedly. '
              'Restoration after an interruption cannot be guaranteed.')
-        if op=='test' and self.fixed_preset() in (self.sample or {}).get('validated',[]):
+        if op!='boost' and self.policy()=='balanced':
+            msg='Test Balanced for 90 seconds?' if op=='test' else 'Apply Balanced?'
+            detail+=BALANCED_NOTICE
+            if op=='test':
+                detail+=' Stay idle for the rotation test. Automatic returns when it ends.'
+        if op!='boost' and self.policy()=='custom-no-turbo':
+            detail+=CUSTOM_NOTICE
+        if op=='test' and (self.fixed_preset() or ('Balanced' if self.policy()=='balanced' else None)) in (self.sample or {}).get('validated',[]):
             detail+='\n\nRetesting clears the saved result for this preset until the trial succeeds.'
         if op!='boost' and self.policy()=='quiet-stop':
             msg='Test Quiet with fan stop?' if op=='test' else 'Apply Quiet with fan stop?'
@@ -1371,6 +1463,7 @@ class DragonBreath(Adw.Application):
         if self.view:
             self.view.telemetry({}, {})
         self.preview=None
+        self.stamps.clear()
         self.proc=self.sample=None
         self.waiting=self.control=False
         self.leaving=None
@@ -1404,7 +1497,9 @@ class DragonBreath(Adw.Application):
             req.update(cpu=self.values[0],gpu=self.values[1],policy=self.policy())
             if self.fixed_preset():
                 req['preset']=self.fixed_preset()
-            if self.policy()!='fixed':
+            if self.policy()=='balanced':
+                req['preset']='Balanced'
+            if self.policy() in ('quiet','quiet-stop'):
                 req['disable_turbo']=self.disable_turbo
         try:
             self.proc.stdin.write(json.dumps(req).encode()+b'\n')
@@ -1457,6 +1552,7 @@ class DragonBreath(Adw.Application):
         self.update_runs(dict(s,intel=package,end_reason=reason,**power))
         if old_floor!=s.get('quiet_floor'):
             self.sync()
+        self.stamps.append(datetime.now())
         for i,(t,r,plot) in enumerate(self.metrics):
             t.set_text(str(s[('cpu','gpu')[i]])+' °C')
             rpm=s[('cr','gr')[i]]
@@ -1476,6 +1572,8 @@ class DragonBreath(Adw.Application):
             self.hist[i].append(rpm)
             self.temps[i].append(s[('cpu','gpu')[i]])
             plot.queue_draw()
+        if self.view and self.view.trend.get_mapped():
+            self.view.trend.trigger_tooltip_query()
         self.update_calibration(s)
         state={'test':'Trial','apply':'Manual','boost':'Cooler Boost','calibrate':'Calibrating'}.get(s['active'])
         if not state:
@@ -1507,7 +1605,7 @@ class DragonBreath(Adw.Application):
             elif not self.control:
                 info='Read-only monitoring. Enable controls to run a trial.'
             else:
-                info='Choose a profile. Test new fixed curves before applying.'
+                info='Choose a profile. Test Balanced and new fixed curves before applying.'
         if s['active'] and not self.demo and self.guard.fd is None:
             info+=' Sleep safeguard unavailable. Restore manually before sleep.'
         self.message.set_text(s.get('warning') or info)

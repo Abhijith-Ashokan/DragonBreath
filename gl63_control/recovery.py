@@ -14,7 +14,7 @@ def restore_turbo(turbo, data):
     if 'restore_turbo_boot' not in data:
         return
     boot = data['restore_turbo_boot']
-    check(data.get('kind') in ('test', 'apply') and data.get('policy') in ('quiet', 'quiet-stop')
+    check(data.get('kind') in ('test', 'apply') and data.get('policy') in ('quiet', 'quiet-stop', 'custom-no-turbo')
           and type(boot) is str and boot and turbo is not None,
           'Invalid or unsupported Turbo recovery record.')
     if boot == turbo.boot_id():

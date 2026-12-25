@@ -38,21 +38,26 @@ class Profile:
 
 QUIET = Profile('Quiet', 'quiet', QUIET_TRIAL, (QUIET_CPU, GPU))
 FAN_STOP = Profile('Quiet', 'quiet-stop', STOP_TRIAL, QUIET.pair)
+BALANCED = Profile('Balanced', 'balanced', QUIET_TRIAL, QUIET.pair)
 CUSTOM = Profile('Custom', 'fixed', 30)
+CUSTOM_LIMITED = Profile('Custom', 'custom-no-turbo', CUSTOM.trial_seconds)
 STEADY = Profile('Steady', 'fixed', CUSTOM.trial_seconds, ((40,) + CPU[1:], GPU))
 PERFORMANCE = Profile('Performance', 'fixed', CUSTOM.trial_seconds,
                       ((42, 49, 56, 65, 75, 86, 100), (53, 57, 65, 72, 80, 90, 100)))
-BUILTINS = MappingProxyType({p.name: p for p in (FAN_STOP, STEADY, PERFORMANCE)})
-FIXED_PRESETS = {p.name: p.pair for p in BUILTINS.values() if not p.direct}
+BUILTINS = MappingProxyType({p.name: p for p in (FAN_STOP, BALANCED, STEADY, PERFORMANCE)})
+FIXED_PRESETS = {p.name: p.pair for p in BUILTINS.values() if p.policy == 'fixed'}
 
 
 def definition(policy, preset=None):
     """Resolve only recognised policy and preset combinations in the helper."""
+    if policy == BALANCED.policy:
+        check(preset == BALANCED.name, 'Balanced requires its built-in preset.')
+        return BALANCED
     if preset is not None:
         check(policy == 'fixed' and type(preset) is str and preset in FIXED_PRESETS,
               'Unknown fixed preset.')
         return BUILTINS[preset]
-    for profile in (FAN_STOP, QUIET, CUSTOM):
+    for profile in (FAN_STOP, QUIET, CUSTOM, CUSTOM_LIMITED):
         if policy == profile.policy:
             return profile
     raise ValueError('Unknown profile policy.')
@@ -92,9 +97,9 @@ def calibration_curve(speed):
 
 
 def validate_pair(profile, cpu, gpu):
-    if profile.direct:
+    if profile.direct or profile is BALANCED:
         check(quiet_record(cpu) == QUIET_CPU and curves(CPU, gpu)[1] == GPU,
-              'Quiet requires its built-in CPU and GPU settings.')
+              f'{profile.name} requires its built-in CPU and GPU settings.')
         return profile.pair
     pair = curves(cpu, gpu)
     if profile.pair is not None:

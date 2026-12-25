@@ -19,6 +19,7 @@ START = LEGACY_START.replace("\nExec=/usr/bin/dragonbreath\n",
                              "\nExec=/usr/bin/dragonbreath --tray\n").replace(
     "Open the cooling dashboard", "Start DragonBreath in the tray")
 PRESETS = ('quiet', 'steady', 'performance', 'custom')
+RESERVED = ('balanced', 'automatic', 'cooler boost')
 
 
 @contextmanager
@@ -58,6 +59,10 @@ class Preferences:
         self.login = config/'autostart'/'io.github.gl63.DragonBreath.desktop'
 
     def load(self):
+        return {key: pair for key, (pair, _) in self.profiles().items()}
+
+    def profiles(self):
+        # Plain pairs from older versions always leave Turbo alone.
         if not self.path.exists():
             return {}
         if self.path.stat().st_size > 65536:
@@ -65,25 +70,48 @@ class Preferences:
         rows = json.loads(self.path.read_text(encoding='utf-8'))
         if not isinstance(rows, dict) or len(rows) > 40:
             raise ValueError('Invalid profiles file.')
-        return {key: validate(key, pair) for key, pair in rows.items()}
+        result = {}
+        names = {key.casefold() for key in rows}
+        for key, value in rows.items():
+            limited = isinstance(value, dict)
+            if limited:
+                if set(value) != {'curves', 'disable_turbo'} or value['disable_turbo'] is not True:
+                    raise ValueError('Invalid saved Turbo option.')
+                value = value['curves']
+            pair = validate(key, value)
+            if key.casefold() in RESERVED:
+                # A pre-upgrade custom name must never masquerade as a preset.
+                alias = key + ' (custom)'
+                i = 2
+                while alias.casefold() in names:
+                    alias = f'{key} (custom {i})'
+                    i += 1
+                names.add(alias.casefold())
+                key = alias
+            result[key] = (pair, limited)
+        return result
 
-    def save(self, key, pair):
-        rows = self.load()
+    def save(self, key, pair, disable_turbo=False):
+        rows = self.profiles()
+        if type(disable_turbo) is not bool or not isinstance(key, str) or key.casefold() in RESERVED:
+            raise ValueError('Use a name distinct from the presets and a valid Turbo option.')
         if len(rows) >= 40:
             raise ValueError('Remove a profile before saving another.')
         if any(key.casefold() == name.casefold() for name in rows):
             raise ValueError('That name is already in use. Choose another or remove it first.')
-        rows[key] = validate(key, pair)
+        rows[key] = (validate(key, pair), disable_turbo)
         self._commit(rows)
 
     def remove(self, key):
-        rows = self.load()
+        rows = self.profiles()
         if key in rows:
             del rows[key]
             self._commit(rows)
 
     def _commit(self, rows):
-        atomic_text(self.path, json.dumps(rows, indent=2, ensure_ascii=False)+'\n')
+        values = {key: dict(curves=pair, disable_turbo=True) if limited else pair
+                  for key, (pair, limited) in rows.items()}
+        atomic_text(self.path, json.dumps(values, indent=2, ensure_ascii=False)+'\n')
 
     def choices(self):
         if not self.settings.exists():

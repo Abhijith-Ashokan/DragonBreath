@@ -31,6 +31,14 @@ class LayoutCheck(Capture):
         wide = (1858, 1048)
         run = self.runs.current
         yield
+        assert view.banner.has_css_class('mode-quiet')
+        assert view.samples.get_text() == 'Last 60 samples'
+        assert self.live_tip(view.trend.get_width(),view.trend.get_width()-32)
+        assert view.trend.get_has_tooltip() and self.plot.get_has_tooltip()
+        self.preview_preset('Balanced')
+        assert self.switch_button.get_label() == 'Test Balanced · 90 s'
+        assert view.banner.has_css_class('mode-quiet')
+        self.preview_preset('Quiet')
         for page, plot in [('Dashboard', view.trend), ('Fan control', self.plot)]:
             view.show(page)
             self.win.set_default_size(*normal)

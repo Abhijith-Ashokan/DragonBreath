@@ -10,11 +10,12 @@
 
 ## Switching profiles
 
-In **Fan control**, selecting a preset previews its curve. The sidebar still identifies the active profile. Choose the switch or test button to start the handoff. You can also switch from the tray. To switch to a saved custom pair, choose **Profiles → Load**. Confirm the named action. DragonBreath ends the old run, verifies the original EC mode and both tables, restores any owned Turbo change, then checks the new start conditions. The usual CPU below 70 °C and GPU below 65 °C limits still apply. If the switch cannot proceed, check the message and current mode. An unsuccessful handoff never starts the next profile.
+In **Fan control**, selecting a preset previews its curve. The sidebar still identifies the active profile. Choose the switch or test button to start the handoff. You can also switch from the tray. To switch to a saved custom pair, choose **Custom profiles → Load**. Confirm the named action. DragonBreath ends the old run, verifies the original EC mode and both tables, restores any owned Turbo change, then checks the new start conditions. The usual CPU below 70 °C and GPU below 65 °C limits still apply. If the switch cannot proceed, check the message and current mode. An unsuccessful handoff never starts the next profile.
 
 - **Quiet** can start without a trial. Both variants keep the v0.4.14 control logic.
+- **Balanced** requires a 90-second rotation test. After a successful test, the helper remembers this preset on this laptop.
 - **Steady** and **Performance** each need one successful **Test 30 s** under this version or later. A first switch offers the test only. After the trial, verify Automatic and the readings and choose **Apply profile**. An idle test checks the fan response at idle. It cannot verify cooling under sustained load.
-- The administrator helper saves a separate local result for each validated preset in `/var/lib/gl63-fans/trial-steady.json` or `trial-performance.json`. These results apply to the laptop across launches. The helper checks its own firmware ID, temperature breakpoints, trial format and exact preset curves. Tests from earlier releases, demo runs, desktop preferences and run history cannot grant this approval. Starting a new test for a preset clears its previous result. A reported fan or sensor fault during its use or recovery of an interrupted preset requires another test. If a new result cannot be saved, approval lasts for this control session only.
+- The administrator helper saves a separate local result for each validated preset under /var/lib/gl63-fans/ in trial-balanced.json, trial-steady.json or trial-performance.json. These results apply to the laptop across launches. The helper checks its own firmware ID, temperature breakpoints, trial format and exact preset curves. Tests from earlier releases, demo runs, desktop preferences and run history cannot grant this approval. Starting a new test for a preset clears its previous result. A reported fan or sensor fault during its use or recovery of an interrupted preset requires another test. If a new result cannot be saved, approval lasts for this control session only.
 - **Custom** curves always require a matching successful trial in the current helper session. Editing a curve cannot borrow a preset's saved result. Save custom curves under a name to keep them across launches.
 - **Cooler Boost** ends the old run and returns to Automatic after up to 60 seconds. It never silently reapplies the previous profile.
 - **Automatic** ends the current operation and restores the original settings. The dashboard button is **Restore original** during an applied profile.
@@ -36,6 +37,17 @@ Both chip temperatures must remain valid and below 50 °C. The helper allows up 
 
 Calibration clears session-only approval. Validated built-in results remain available. Calibration cannot change the built-in Quiet settings or the original curves.
 
+## Balanced and custom profiles
+
+Balanced is an initial baseline for the GL63 8RC. It uses continuous Quiet’s 40% startup check, 31% low-speed request, higher firmware steps and cooldown timers. It never requests a fan stop and never changes Turbo Boost. If Turbo was already off it stays off. Switching away from Quiet or a custom limit first restores any Turbo change owned by DragonBreath.
+
+1. Choose **Balanced → Test 90 s** at idle. Keep the laptop awake and watch for steady rotation. Stop if the fan stalls or pulses. Verify the return to Automatic. A failed, cancelled or interrupted test requires another trial.
+2. Apply Balanced separately. Check the Turbo indicator against your starting setting. Compare ten minutes of ordinary browsing, coding or CAD against the same workload in Quiet with the same power source and desktop power profile. Export each run from History. Compare fan starts, time above 2,200 RPM, temperatures and responsiveness. The idle test cannot establish sustained cooling performance.
+3. For a fixed curve, choose **Custom profiles → Edit a copy as Custom**. A copied 31% idle point becomes 40%, the minimum running request for a fixed CPU curve. Optionally select **Disable Turbo Boost for this custom curve**. This affects every app during testing and application. Save a new name in **Custom profiles**. Existing plain pairs leave Turbo alone. Older names that conflict with new presets appear with a custom suffix.
+4. Test the exact custom pair and Turbo choice for 30 seconds before applying. The helper keeps that approval for this control session. Turbo restoration follows the same ownership checks as Quiet. After control ends, verify Automatic and the previous Turbo setting.
+
+The banner follows the active profile. Automatic is blue, Quiet teal, Balanced violet, Steady cyan, Performance red and Custom gold. Warnings take priority. Hover over the Dashboard or History graphs for readings. The live chart fills from the right and shows receipt times on the local clock. History reconstructs timestamps from the run start and whole elapsed seconds. Both charts space samples evenly, so intervals between labels can differ. The existing CSV minimum field also carries the Balanced floor.
+
 ## Adaptive Quiet
 
 On first use, **Quiet** starts with [Allow fan stop](#allow-fan-stop) checked. This selection alone does not change the fan settings. Your choice persists across launches. Both variants keep the original GPU curve. The timed Quiet trials are optional. Run the appropriate trial at idle if you have yet to check this laptop’s fan response. If the fan fails to start or stalls, restore Automatic and investigate before trying again.
@@ -48,7 +60,7 @@ On first use, **Quiet** starts with [Allow fan stop](#allow-fan-stop) checked. T
 
 **Disable Turbo Boost** is checked by default on first use. It applies to Quiet with and without fan stop, including a Quiet trial or a confirmed switch from the tray. Simply selecting a preset, connecting, monitoring or starting at login leaves CPU settings alone. The demo simulates the switch in memory.
 
-The setting affects every application. It can reduce short power spikes during browsing and slow CPU-intensive work. To keep normal boost behaviour, uncheck the box before applying Quiet. The app remembers this option. Steady, Performance, custom curves, calibration and Cooler Boost leave the CPU setting alone. The Ubuntu power profile stays under desktop control.
+The setting affects every application. It can reduce short power spikes during browsing and slow CPU-intensive work. To keep normal boost behaviour, uncheck the box before applying Quiet. The app remembers this option. Balanced, Steady, Performance, custom curves without a Turbo limit, calibration and Cooler Boost leave the CPU setting alone. The Ubuntu power profile stays under desktop control.
 
 The helper reads [Linux intel_pstate](https://docs.kernel.org/admin-guide/pm/intel_pstate.html) at `/sys/devices/system/cpu/intel_pstate/no_turbo`. If it reads 0, the helper records the boot ID before writing 1, then verifies the result. A starting value of 1 needs no write. If the switch cannot be read or changed, check the message and verify restoration. You can uncheck **Disable Turbo Boost** and apply Quiet again once Automatic is restored.
 
@@ -92,7 +104,7 @@ The 31% setting is a request. The helper confirms 1,600–6,500 RPM for three se
 
 To approve a trial, the app needs a measured low-speed interval. After ten seconds settling at the 31% request, the helper checks a rolling window of up to 20 readings. It needs at least 12 readings covering at least 12 seconds with median at most 2,200 RPM and a range no wider than 15% of the median. If the trial reports unstable rotation, keep Automatic active and check the fan. These application checks cannot establish long-term reliability.
 
-A steady request causes no repeated writes. The helper records the previous and requested curves before each transition. The GPU table and temperature breakpoints stay unchanged. Firmware may override a request. Editing a curve or loading a saved pair switches to fixed curves and a 30-second trial. Editing another point in Quiet returns the idle point to 40%. Only the built-in Quiet preset can hold 31% during applied control.
+A steady request causes no repeated writes. The helper records the previous and requested curves before each transition. The GPU table and temperature breakpoints stay unchanged. Firmware may override a request. Editing a curve or loading a saved pair switches to fixed curves and a 30-second trial. Editing another point in Quiet returns the idle point to 40%. Only the built-in Quiet and Balanced profiles can hold 31% during applied control.
 
 ### Allow fan stop
 

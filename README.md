@@ -2,7 +2,7 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.4.20 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.5.0 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
@@ -11,7 +11,17 @@ Watch the CPU and GPU fans independently, see when they stop, and test a profile
 
 [Install on Ubuntu](#install-on-ubuntu) · [Try the demo](#run-without-installing) · [Choose a profile](#choose-a-fan-profile) · [Recovery](#manual-control-and-recovery)
 
-## New in v0.4.20
+## New in v0.5.0
+
+**Balanced** keeps the CPU fan spinning at a low speed for coding and everyday work. It uses continuous Quiet’s startup and adaptive cooling, leaves the system Turbo Boost setting alone and keeps the original GPU curve. Choose **Fan control → Balanced → Test 90 s** at idle. After the test returns to Automatic, check the readings before applying. Balanced is also available from the tray.
+
+**Custom profiles** can now save an opt-in Turbo limit with both curves. A change to either curve or the Turbo option needs a matching test. Quiet still remembers its own preferences. Steady and Performance keep their existing curves and respect the system Turbo setting. Cooler Boost remains a separate 60-second action.
+
+The Dashboard shows how many samples have arrived. Hover over the live graphs or a History plot to inspect a timestamp, temperatures and raw fan speeds. Hover over a curve to see its temperature band and requested speed. The banner and sidebar follow the active profile while you preview another one.
+
+[Testing Balanced and custom profiles](docs/guide.md#balanced-and-custom-profiles) · [Choosing a profile](#choose-a-fan-profile)
+
+## Changes in v0.4.20
 
 The Dashboard and Fan control graphs grow with the window. History places runs and comparisons side by side when two cards fit. Resizing keeps expanded details open. Settings stays centered on wide screens.
 
@@ -152,10 +162,13 @@ Live calibration makes experimental controller writes below the usual idle reque
 
 | Profile | CPU behavior at idle | GPU curve | Trial |
 |---|---|---|---|
+| Automatic | Firmware control | Original | None |
 | Quiet · Fan stop (default) | Allows zero RPM, requests 31% after 3 s at 46–50 °C and responds immediately above 50 °C | Original | Optional 2 min |
 | Quiet · Continuous | Starts at 40%, then holds 31% continuously at low temperatures | Original | Optional 90 s |
+| Balanced | Starts at 40%, then 31% with system Turbo setting | Original | 90 s |
 | Steady | Requests at least 40% continuously | Original | 30 s |
 | Performance | Requests at least 42% | Starts at 53% | 30 s |
+| Custom | User curve, optional Turbo limit | User curve | 30 s per configuration in this session |
 
 On a laptop where fan stop has yet to be verified, try the optional **Test 2 min** at idle to check a direct 31% start from rest, steady airflow and a return to zero. This option is experimental. When applied, the fan can stop after at least a minute of rotation and 30 uninterrupted seconds at or below 41 °C. These timers overlap. Firmware can override requests or briefly spin faster. See [the supervised test](docs/guide.md#allow-fan-stop).
 
@@ -184,11 +197,11 @@ These previews use the v0.3 chart renderer. Points represent discrete steps. The
 | Select a point | Focus the chart and press ← or → |
 | Adjust a speed | ↑ or ↓ for one percentage point, Shift for five |
 | Cancel a drag | Esc before releasing the pointer |
-| Save both curves | Profiles → enter a name → Save |
+| Save both curves | Custom profiles → enter a name → Save |
 | Check cooling without opening the window | Connect, then open the tray icon menu |
 | Exit completely | Ctrl+Q or Quit DragonBreath |
 
-Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. From Automatic, editing or loading a saved pair updates the preview. From an applied profile, loading a different pair prompts you to confirm a switch. Reselect Quiet for adaptive timing. For fixed profiles the app requires a successful trial of the same pair and timing policy before **Apply profile** becomes available.
+Fixed curves allow zero at idle or at least 40% for CPU and 53% for GPU. From Automatic, editing or loading a saved pair updates the preview. From an applied profile, loading a different pair prompts you to confirm a switch. Choose Quiet or Balanced for adaptive timing. For fixed profiles the app requires a successful trial of the same pair and timing policy before **Apply profile** becomes available.
 
 ## Install on Ubuntu
 
@@ -201,7 +214,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.4.20_all.deb
+sudo apt install ./gl63-fans_0.5.0_all.deb
 dragonbreath --demo
 ```
 
