@@ -32,8 +32,6 @@ button.gl-choice.gl-selected {border-color: #df596a;}
 .gl-dark .gl-card {background-color: #25252b;}
 .gl-dark .gl-cpu, .gl-dark button.gl-selected {color: #ff858b;}
 .gl-dark .gl-gpu {color: #55d9c3;}
-.gl-dark .gl-action:enabled {background: #ff858b; color: #261315;}
-.gl-dark .gl-action:hover:enabled {background: #ff9a9f;}
 .gl-small .gl-number {font-size: 24px;}
 .gl-small .gl-rpm {font-size: 14px;}
 .gl-small .gl-body {padding: 8px 12px 12px;}
