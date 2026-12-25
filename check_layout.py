@@ -52,6 +52,7 @@ class LayoutCheck(Capture):
             yield
             print('History', grid.width, 'px, columns', grid.columns, flush=True)
             assert grid.columns == columns
+            assert abs(self.win.get_width() - size[0]) < 40
             assert grid.grid.get_child_at(0, 0) == first
             position = (1, 0) if columns == 2 else (0, 1)
             assert grid.grid.get_child_at(*position) == second

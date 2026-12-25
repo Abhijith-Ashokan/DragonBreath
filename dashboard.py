@@ -1,5 +1,5 @@
 """Desktop presentation. Navigation never starts, stops or replaces a session."""
-from gi.repository import Gtk, Adw, GLib
+from gi.repository import Gtk, Adw, GLib, Pango
 
 from plots import draw_series
 from version import VERSION
@@ -96,14 +96,23 @@ def run_values(run):
             str(fan.starts) if fan else '—', fan.share(fan.stopped_ms) if fan else '—')
 
 
+def wrapping_label(txt='', style=''):
+    # A long RPM range or custom name must not hold the window above
+    # the breakpoint where two comparison cards stack again.
+    widget = label(txt, style)
+    widget.set_wrap(True)
+    widget.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    return widget
+
+
 def value_strip(names):
     strip = box(False, 10)
     strip.set_homogeneous(True)
     values = []
     for name in names:
-        value = label('—', 'heading')
+        value = wrapping_label('—', 'heading')
         values.append(value)
-        strip.append(add(box(True, 4), label(name, 'dim-label gl-note'), value))
+        strip.append(add(box(True, 4), wrapping_label(name, 'dim-label gl-note'), value))
     return strip, values
 
 

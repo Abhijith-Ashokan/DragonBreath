@@ -24,7 +24,8 @@ if gi:
     gui=importlib.util.module_from_spec(spec)
     with patch.object(gi,'require_foreign'), patch.object(gi,'require_version'), \
          patch.object(repo,'Adw',adw,create=True), patch.object(repo,'Gtk',MagicMock(),create=True), \
-         patch.object(repo,'Gdk',MagicMock(),create=True):
+         patch.object(repo,'Gdk',MagicMock(),create=True), \
+         patch.object(repo,'Pango',MagicMock(),create=True):
         spec.loader.exec_module(gui)
 
 

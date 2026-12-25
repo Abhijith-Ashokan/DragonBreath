@@ -28,7 +28,7 @@ from power_status import PowerStatus
 from version import VERSION
 
 from dashboard import (CSS, Dashboard, add, box, button, chart_key, highlight, label,
-                       note as small_note, run_graph, run_values, value_strip)
+                       note as small_note, run_graph, run_values, value_strip, wrapping_label)
 
 PROFILES = core.profiles.editor_profiles()
 
@@ -449,8 +449,7 @@ class DragonBreath(Adw.Application):
         self.view.comparison.append(pane)
         for index in range(2):
             strip,values=value_strip(('CPU range','CPU fan range','Fan starts','Time stopped'))
-            title=label('', 'gl-pct')
-            title.set_wrap(True)
+            title=wrapping_label('', 'gl-pct')
             row=add(box(True,4),title,strip)
             pane.append(row)
             self.compare_rows.append((row,title,values))
