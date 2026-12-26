@@ -6,7 +6,7 @@ try:
 except ImportError:
     gi=None
 if gi:
-    from tray import Gio,Tray,XML,ITEM,BAR,MENU,PATH,V
+    from desktop.tray import Gio,Tray,XML,ITEM,BAR,MENU,PATH,V
 
 
 @unittest.skipUnless(gi, 'Requires system Python with PyGObject')
@@ -59,7 +59,7 @@ class TrayTests(unittest.TestCase):
     def test_quit(self):
         props=self.send('GetLayout',V('(iias)',(2,0,[])))[1][1]
         self.assertEqual(props['label'],'Quit DragonBreath')
-        with patch('tray.GLib.idle_add') as idle:
+        with patch('desktop.tray.GLib.idle_add') as idle:
             self.send('Event',V('(isvu)',(2,'clicked',V('i',0),0)))
             idle.assert_called_once_with(self.tray.quit_app)
             self.tray.present.assert_not_called()
@@ -91,7 +91,7 @@ class TrayTests(unittest.TestCase):
         self.assertIn('Offline',self.send('GetProperty',V('(is)',(4,'label')))[0])
 
     def test_readouts_do_not_trigger_actions(self):
-        with patch('tray.GLib.idle_add') as idle:
+        with patch('desktop.tray.GLib.idle_add') as idle:
             for index in (3,4,5):
                 self.send('Event',V('(isvu)',(index,'clicked',V('i',0),0)))
             idle.assert_not_called()

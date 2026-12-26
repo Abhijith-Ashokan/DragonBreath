@@ -8,10 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from diagnostics import csv_snapshot, csv_text, write_csv
-from preferences import atomic_output
-from run_stats import RunHistory
-from test_diagnostics import LOW, sample
+from desktop.diagnostics import csv_snapshot, csv_text, write_csv
+from desktop.preferences import atomic_output
+from desktop.run_stats import RunHistory
+from tests.test_diagnostics import LOW, sample
 
 
 class RecordingTests(unittest.TestCase):
@@ -107,7 +107,7 @@ class RecordingTests(unittest.TestCase):
     def test_retry_after_disk_error(self):
         self.send(300)
         before = csv_text(self.history.current)
-        with patch('run_stats.atomic_output', side_effect=OSError('full')):
+        with patch('desktop.run_stats.atomic_output', side_effect=OSError('full')):
             self.history.finish()
         self.assertTrue(self.history.error)
         self.assert_finished(before,self.history.completed[0],'completed')
@@ -117,7 +117,7 @@ class RecordingTests(unittest.TestCase):
         self.assert_finished(before,RunHistory(self.root).completed[1],'completed')
 
     def test_prune_only_after_successful_index_write(self):
-        with patch('run_stats.LIMIT', 2):
+        with patch('desktop.run_stats.LIMIT', 2):
             for _ in range(2):
                 self.send(200)
                 self.history.finish()
@@ -125,7 +125,7 @@ class RecordingTests(unittest.TestCase):
             other = self.history.folder/'other.gz'
             other.write_bytes(b'untouched')
             self.send(200)
-            with patch('run_stats.atomic_text', side_effect=OSError('full')):
+            with patch('desktop.run_stats.atomic_text', side_effect=OSError('full')):
                 self.history.finish()
             self.assertTrue(old.exists())
             self.assertTrue(csv_text(RunHistory(self.root).completed[-1]))

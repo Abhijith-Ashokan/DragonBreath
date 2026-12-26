@@ -162,7 +162,7 @@ class Safety(unittest.TestCase):
         self.verify()
 
     def test_demo(self):
-        args=[sys.executable,'-I',str(pathlib.Path(__file__).with_name('demo.py'))]
+        args=[sys.executable,'-I',str(pathlib.Path(__file__).resolve().parents[1].joinpath('demo.py'))]
         stream=b''.join(json.dumps(cmd(op)).encode()+b'\n' for op in ['read','test','restore','boost','restore'])
         lines=subprocess.run(args,input=stream,stdout=subprocess.PIPE,timeout=4,check=True).stdout.splitlines()
         self.assertEqual([json.loads(l)['active'] for l in lines],['','test','','boost',''])

@@ -9,9 +9,9 @@ from unittest.mock import patch, MagicMock
 
 import controller as core
 from demo import Dummy
-from diagnostics import csv_text
-from run_stats import RunHistory
-import test_close
+from desktop.diagnostics import csv_text
+from desktop.run_stats import RunHistory
+from tests import test_close
 from version import VERSION
 
 

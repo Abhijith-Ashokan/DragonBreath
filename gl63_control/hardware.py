@@ -139,6 +139,18 @@ class Board:
             self.io.put(0x72 + index, target[index])
         check(self.tables() == (target, GPU), 'Quiet curve readback failed.')
 
+    def update_pair(self, old, target):
+        # Apply increases before decreases and preserve monotonic intermediate rows.
+        for raising in (True, False):
+            for base, before, after in zip((0x72, 0x8a), old, target):
+                for i in (range(6, -1, -1) if raising else range(7)):
+                    if after[i] == before[i] or (after[i] > before[i]) != raising:
+                        continue
+                    check(self.val(MODE) == ADV and not self.val(BOOST) & 128
+                          and self.val(base+i) == before[i], 'Controller changed during update.')
+                    self.io.put(base+i, after[i])
+        check(self.tables() == target, 'Curve readback failed.')
+
     def write_calibration_step(self, speed):
         check(type(speed) is int and speed in CAL_STEPS, 'Invalid calibration step.')
         self.io.put(0x72, speed)

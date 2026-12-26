@@ -3,11 +3,11 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import controller as core
-import test_close
-import test_switching
+from tests import test_close
+from tests import test_switching
 
 if test_close.gi:
-    from session_power import Rules, CUSTOM, KEEP
+    from desktop.session_power import Rules, CUSTOM, KEEP
 
 
 @unittest.skipUnless(test_close.gi, 'Needs PyGObject')
@@ -25,7 +25,7 @@ class DeferredTests(unittest.TestCase):
         self.run = dict(self.quiet, validated=['Performance'], gr=3100, cr=3300)
         del self.run['quiet_floor'], self.run['quiet_reason']
         self.now = 0
-        clock = patch('session_power.time')
+        clock = patch('desktop.session_power.time')
         clock.start().monotonic.side_effect = lambda: self.now
         self.addCleanup(clock.stop)
         self.tick(source='AC')

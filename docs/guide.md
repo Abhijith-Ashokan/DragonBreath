@@ -17,7 +17,7 @@ In **Fan control**, selecting a preset previews its curve. The sidebar still ide
 - **Steady** and **Performance** each need one successful **Test 30 s** under this version or later. A first switch offers the test only. After the trial, verify Automatic and the readings and choose **Apply profile**. An idle test checks the fan response at idle. It cannot verify cooling under sustained load.
 - The administrator helper saves a separate local result for each validated preset under /var/lib/gl63-fans/ in trial-balanced.json, trial-steady.json or trial-performance.json. These results apply to the laptop across launches. The helper checks its own firmware ID, temperature breakpoints, trial format and exact preset curves. Tests from earlier releases, demo runs, desktop preferences and run history cannot grant this approval. Starting a new test for a preset clears its previous result. A reported fan or sensor fault during its use or recovery of an interrupted preset requires another test. If a new result cannot be saved, approval lasts for this control session only.
 - **Custom** curves always require a matching successful trial in the current helper session. Editing a curve cannot borrow a preset's saved result. Save custom curves under a name to keep them across launches.
-- **Cooler Boost** ends the old run and returns to Automatic after up to 60 seconds. It never silently reapplies the previous profile.
+- **Cooler Boost** ends the old run and returns to Automatic after up to 60 seconds. By default it leaves Automatic active. See [return after Boost](#application-profiles) for the opt-in behaviour.
 - **Automatic** ends the current operation and restores the original settings. The dashboard button is **Restore original** during an applied profile.
 
 ## CPU fan calibration
@@ -27,7 +27,7 @@ In **Fan control**, selecting a preset previews its curve. The sidebar still ide
 1. Try `dragonbreath --demo` and choose **Calibrate CPU**. The demonstration uses synthetic readings. Its results cannot predict your laptop’s RPM.
 2. Before a live run, follow the precautions in **First live session**. Use **Restore original** if necessary, verify Automatic and turn off Cooler Boost. Keep both chips below 45 °C for the start. Choose **Connect → Enable controls → Calibrate CPU** and review the prompt.
 3. Remain at idle, awake and present. Select **Stop and restore** immediately if you hear repeated starts, clicking, or any unexpected fan behaviour. A crash or controller fault can prevent restoration. See [Recovery](#recovery) if Automatic is not confirmed.
-4. Look for the verified restoration message and **Automatic**. Compare the median RPM and range for each completed request. A dash means the step was not measured successfully. If the test stops early, check the reason before considering another run. Results disappear when dismissed, disconnected or replaced by another test.
+4. Look for the verified restoration message and **Automatic**. Compare the median RPM and range for each completed request. A dash means the step was not measured successfully. If the test stops early, check the reason before considering another run. Dismissing the panel keeps the recorded measurements in **History → Calibration history**.
 
 ### Reading the results
 
@@ -36,6 +36,20 @@ The helper requests **40 → 37 → 34 → 31 → 28 → 25%** in order. Each st
 Both chip temperatures must remain valid and below 50 °C. The helper allows up to six seconds for initial rotation. Once spinning, a CPU reading outside 1,200–6,000 RPM or a drop greater than 30% from the previous median ends calibration. A baseline below 1,800 RPM, a measured range wider than 10% of the median, or a median increase greater than 10% also stops progression. The time limit is 135 seconds and a gap over three seconds between samples aborts the test when polling resumes. The helper also attempts to restore Automatic on lost communication or changed settings. These are conservative application checks, not manufacturer specifications.
 
 Calibration clears session-only approval. Validated built-in results remain available. Calibration cannot change the built-in Quiet settings or the original curves.
+
+## GPU fan calibration
+
+From Automatic with controls enabled, choose **Fan control → Calibrate GPU**. This optional, experimental test has only run on simulated hardware. Both chips must start below 45 °C. Keep the laptop awake and idle, watch the readings and choose **Stop and restore** if airflow sounds abnormal. Verify Automatic afterwards. Follow the [recovery instructions](#recovery) if verification fails.
+
+The helper raises the GPU minimum through 53%, 59% and 65%, spending about 20 seconds at each. These are existing running steps. It keeps the original CPU table and never reduces higher GPU steps. The test stops at 50 °C on either chip, on inconsistent readings, missing rotation or unexpected controller changes. The same timing and RPM bounds as CPU calibration apply, with a check for a median drop greater than 10% as the request rises. No lower GPU request is tested or unlocked.
+
+**History → Calibration history** holds the last 30 measurements with completed steps and verified restoration, including partial runs. It shows the date, version, median RPM and range per step. Results live in `$XDG_STATE_HOME/dragonbreath/calibrations.json` (normally under `~/.local/state`). The demo uses temporary storage. These measurements never authorize a profile.
+
+## Custom cooldowns
+
+From Automatic, choose **Custom profiles → Edit a copy** or load a saved custom pair. Under **Experimental cooldown**, set CPU and GPU independently to **Off**, **15 s** or **30 s**. Each crossed temperature step can temporarily raise lower points on that fan. Its timer starts on cooling back to the threshold or below. Renewed heat resets the timer. The selected base curve and every higher firmware step remain available. No extra hold runs by default.
+
+Choose **Test 30 s** and remain at idle. A successful test applies only to the same curves, Turbo choice and durations in this session. It does not exercise all temperature steps. The chart and banner show active minima. To save the base curves, turn both holds off. Experimental holds cannot be selected by a rule or resumed after sleep or Boost. Selecting another profile clears the durations.
 
 ## Balanced and custom profiles
 
@@ -198,17 +212,31 @@ For **saved custom profiles**, test each combination of curves and Turbo setting
 
 On wake the same priority applies to changes during sleep. Missing or unstable readings for an enabled power rule, deleted curves or an ineligible target can prevent reapplication. These features have simulator coverage. Physical sleep and charger transitions still need verification on the GL63 8RC.
 
+## Application profiles
+
+In **Settings → Application profiles**, enter one exact Linux executable name per built-in profile. Choose **Save application names**, then enable switching. For example, `java` matches all visible Java processes for your user, including those unrelated to Minecraft. Use distinctive names. The desktop app compares executable names from `/proc` locally. It never runs those names, reads command lines or logs process lists. The first matching row wins.
+
+Start an eligible profile yourself. Already running applications establish the initial state. A new match or the last matching process exiting must remain stable for three seconds. The usual trial and temperature requirements apply. When the last match exits, DragonBreath tries to return to the profile active before the first switch. A manual selection resets the baseline. Mapped power changes take precedence. After sleep, application matching starts from a fresh baseline.
+
+**Return to the previous profile after Cooler Boost** is off by default. When enabled, starting Boost from an eligible profile remembers it for that operation only. Normal timer expiry must restore Automatic, verify original curves, obtain corroborated fan readings, and pass temperature, power, application and profile checks. An early stop, fault, sleep, missing safeguard or conflicting change cancels the return. Boost started from Automatic stays in Automatic afterwards.
+
 ## Saved preferences and startup
 
-**Settings → Startup profile** selects a named preview or **Last selection**. A missing startup profile falls back to Quiet. Profiles never apply automatically at login. Start in tray remains independent of the preview and does not request administrator privileges.
+**Settings → Startup profile** selects a named preview or **Last selection**. A missing startup profile falls back to Quiet. Profiles never apply automatically at login. Optionally enable **Offer the selected built-in profile at tray startup** to see a confirmation after the tray registers. Accepting opens the normal authorization and eligibility checks. Cancel to stay disconnected. This installs no privileged startup service.
 
 - **Power and sleep** choices live in `$XDG_CONFIG_HOME/dragonbreath/power.json`. Missing or invalid settings leave both options off. The file contains no authorization or trial results.
 - **☰ → About DragonBreath** shows the version of the running app.
 - **Profiles** stores up to 40 named pairs in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles last only for that session. The helper checks the pair again before use.
 - **Preferences** in `$XDG_CONFIG_HOME/dragonbreath/settings.json` remember your last named profile selection, fan-stop choice and Turbo checkbox. Unsaved curve edits stay in memory. A missing saved profile falls back to a Quiet preview. The app preserves unreadable settings and shows a warning. A new launch always starts disconnected.
-- **Start in tray at login** creates a desktop entry in `~/.config/autostart` or the equivalent XDG directory. The login command is `/usr/bin/dragonbreath --tray`. It stays disconnected, with no administrator prompt or fan changes. If registration fails, the dashboard appears after at most ten seconds. Opening the upgraded app once migrates the old unmodified entry. No entry is created unless you opt in.
+- **Start in tray at login** creates a desktop entry in `~/.config/autostart` or the equivalent XDG directory. The login command is `/usr/bin/dragonbreath --tray`. By default it stays disconnected, with no administrator prompt or fan changes. If registration fails, the dashboard appears after at most ten seconds. Opening the upgraded app once migrates the old unmodified entry. No entry is created unless you opt in.
 
 ## Run history
+
+From v0.6.0, expand **GPU fan statistics** for raw and corroborated GPU readings across the run. The same RPM bands make comparison easier across both fans. They are descriptive and carry no GPU fault threshold. Older records without these counters show only available data. **Compare** includes average and 95th percentile temperatures, starts, stopped time, time above 2,200 RPM and the most recent power context. Compare similar durations and workloads.
+
+**Fan health trends** compares checked RPM at the same reported EC percentage for each fan. It discards the first 12 seconds after a duty change or gap, ignores stops and Boost, and requires at least ten settled readings per run. It compares each mean against the median of up to five earlier qualifying runs, with at least three required. A change of 15% prompts review. This heuristic cannot establish wear, a blockage or a failed fan. It never alters control.
+
+**Possible firmware ramp** in Fan events and CSV means an already running CPU fan gained at least 200 checked RPM after at least five seconds at a stable low minimum. The reported EC percentage had to exceed that unchanged minimum on multiple polls. The EC percentage is sampled before the controller update. These observations suggest a possible cause without proving which component requested the change.
 
 From v0.4.15, **Run history** shows the recording version and end reason. CSV appends `app_version` and `end_reason` after the existing columns. The end reason is blank for an export captured during a run. Older recordings leave both fields blank. Completed records distinguish `manual_restore`, `profile_switch`, `sleep`, `quit`, `window_closed`, `completed`, `temperature_limit`, `controller_fault` and `interrupted`. Sleep includes system shutdown notifications. A switch entry indicates why the old run ended. Look for a new run to confirm the new profile actually started.
 
@@ -285,12 +313,15 @@ To uninstall, remove any DragonBreath custom keyboard shortcut, switch off **Sta
 
 ## Control modules and packaging
 
+The unprivileged entry point is `dragonbreath.py`. The `desktop/` package separates the dashboard, profile editor, calibration view, tray switching, power rules, diagnostics and local history. The `tests/` package contains hardware-free regression tests. The root-level check scripts exercise packaging, GTK layout, the tray and simulated sessions.
+
 The GUI sends JSON requests to `controller.py`. The helper owns session state, trial approvals, heartbeat checks and fault handling. Its modules are installed alongside the entry point.
 
 | Module in gl63_control | Responsibility |
 |---|---|
 | profiles.py | Built-in definitions, curve validation and trial durations. The editor receives independent copies. |
 | policies.py | Quiet timing, fan stop, rotation checks and calibration decisions. |
+| transitions.py | Rechecks and readback for Quiet, experimental cooldowns and calibration steps. |
 | sensors.py | EC readings, temperature rechecks and agreement between tachometer readings. |
 | hardware.py | Model checks, restricted writes, readback, Intel Turbo and package power. |
 | recovery.py | Journal updates, verification of original fan settings and conditional Turbo restoration. |
@@ -299,4 +330,4 @@ A failed Quiet transition records a specific known reason in Fan events. Unrecog
 
 Run `/usr/bin/python3 -m unittest -q` and `./check_package.sh` from the repository root. The latter builds and extracts the package in a temporary directory, checks installed files and exercises the packaged simulator. It never requests live control.
 
-A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.4.18_all.deb.sha256`, adjusting the version for other releases.
+A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.6.0_all.deb.sha256`, adjusting the version for other releases.

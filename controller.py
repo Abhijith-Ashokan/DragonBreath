@@ -14,12 +14,13 @@ if __name__ == '__main__':
     # Isolated Python omits the script directory. Use only installed siblings.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from gl63_control.transitions import FanTransitions
 from gl63_control import hardware, profiles, recovery
 from gl63_control.hardware import (
     ADV, ALLOW, AUTO, BOOST, MODE, STATE, Board, Hardware, IntelTurbo, PackagePower, check_machine,
 )
 from gl63_control.policies import (
-    FAST_TEMP, START_TEMP, STOP_TEMP, Calibration, FanStopPolicy, QuietPolicy,
+    FAST_TEMP, START_TEMP, STOP_TEMP, Calibration, CurveHolds, FanStopPolicy, QuietPolicy,
 )
 from gl63_control.profiles import (
     CAL_STEPS, CPU, CPU_T, FIXED_PRESETS, FW, GPU, GPU_T, QUIET_CPU, QUIET_IDLE,
@@ -123,7 +124,7 @@ class TransitionFault(ValueError):
         self.sample = sample
 
 
-class Controller:
+class Controller(FanTransitions):
     def __init__(self, io, now=clock, power=None, turbo=None, trials=None):
         self.trials = trials or PresetTrials()
         self.preset = None
@@ -139,7 +140,8 @@ class Controller:
         self.now = now
         self.active = None
         self.approved = self.approved_policy = None
-        self.quiet = None
+        self.quiet = self.hold_policy = None
+        self.holds = (0, 0)
         self.calibration = None
         self.changed = False
         self.notice = ''
@@ -156,7 +158,7 @@ class Controller:
 
     def restore(self):
         data = self.io.saved()
-        self.active = self.quiet = None
+        self.active = self.quiet = self.hold_policy = None
         self.pending = data is not None
         self.io.verify_gate()
         if not data:
@@ -186,6 +188,10 @@ class Controller:
             check(action in ('test', 'apply'), 'Invalid profile operation.')
         if preset is not None:
             check(action in ('test', 'apply'), 'Unknown fixed preset.')
+        holds = profiles.hold_times(cmd.get('holds', (0, 0)))
+        check('holds' not in cmd or (action in ('apply', 'test') and
+              profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED)), 'Only custom curves support holds.')
+        gpu_cal = action == 'calibrate' and cmd.get('fan') == 'gpu'
         disable = cmd.get('disable_turbo', False)
         check(type(disable) is bool and ('disable_turbo' not in cmd or
               (action in ('apply', 'test') and (profile.direct or preset is not None))),
@@ -193,11 +199,12 @@ class Controller:
         # A distinct policy binds custom trial approval to the Turbo choice.
         disable = disable or profile is profiles.CUSTOM_LIMITED
         if action == 'calibrate':
-            check(set(cmd) == {'op'}, 'Calibration uses the built-in sequence only.')
+            check(set(cmd) == ({'op', 'fan'} if gpu_cal else {'op'}), 'Calibration uses the built-in sequence only.')
             check(sample['cpu'] < 45 and sample['gpu'] < 45, 'Calibration requires both chips below 45 °C.')
             self.approved = self.approved_policy = None
             self.custom_trials.clear()
-            seq = calibration_curve(CAL_STEPS[0])
+            seq = (profiles.gpu_calibration_curve(profiles.GPU_STEPS[0]) if gpu_cal
+                   else calibration_curve(CAL_STEPS[0]))
         elif action == 'boost':
             check(policy == 'fixed', 'Boost cannot use Quiet.')
             seq = (CPU, GPU)
@@ -206,13 +213,13 @@ class Controller:
             if action == 'apply' and not profile.direct:
                 # Never grant a changed curve permission based on a GUI label.
                 tested = (self.trials.matches(preset, disable) if preset else
-                          profiles.custom_key(seq, policy) in self.custom_trials)
+                          profiles.custom_key(seq, policy, holds) in self.custom_trials)
                 check(tested, 'Test this exact profile first.')
             elif action == 'test':
                 self.approved = self.approved_policy = None
                 self.trials.invalidate(preset)
                 if profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED):
-                    key = profiles.custom_key(seq, policy)
+                    key = profiles.custom_key(seq, policy, holds)
                     if key in self.custom_trials:
                         self.custom_trials.remove(key)
         quiet = QuietPolicy() if policy in ('quiet', 'balanced') else None
@@ -234,7 +241,9 @@ class Controller:
             if enabled:
                 self.turbo_boot = self.turbo.boot_id()
         self.calibration = None
-        if action == 'calibrate':
+        if gpu_cal:
+            self.io.save(dict(kind='gpu-calibration', cpu=seq[0], gpu=seq[1], policy='fixed'))
+        elif action == 'calibrate':
             self.io.save(dict(kind=action, speed=CAL_STEPS[0]))
         else:
             fields = {'preset':preset} if preset else {}
@@ -264,124 +273,16 @@ class Controller:
             self.policy = policy
             self.t0 = self.now()
             self.trial_last = self.t0
+            self.holds = holds
+            self.hold_policy = CurveHolds(seq, holds, self.t0) if any(holds) else None
             if action == 'calibrate':
-                self.calibration = Calibration(self.t0)
+                self.calibration = Calibration(self.t0, gpu_cal)
             self.last = [self.t0, self.t0]
             self.pending = False
             self.notice = ''
         except Exception:
             self.restore()
             raise
-
-    def adjust_quiet(self, sample, now):
-        # Keep the original fallback deadline if a fast release loses
-        # eligibility between sampling and committing the new table.
-        fallback = self.quiet.deadlines.copy()
-        target = quiet_curve(self.quiet.update(sample['cpu'], now))
-        old = self.effective[0]
-        if target == old:
-            return
-        self.board.verify()
-        check(self.val(MODE) == ADV and not self.val(BOOST) & 128 and self.tables() == self.effective,
-              'Controller settings changed during Quiet.')
-        # Persist both sides before changing the first byte. A loss of power
-        # can leave either value at any modified step, including during restore.
-        recovery.save_profile(self.io, self.turbo_boot, kind=self.active,
-                              previous_cpu=old, cpu=target, gpu=GPU, policy=self.policy,
-                              **({'preset': self.preset} if self.preset else {}))
-        if self.policy == 'quiet-stop' and old[0] == 0:
-            readings = self.sensors.transition_readings(sample)
-            check(not temperature_fault(readings) and self.now()-now <= 3,
-                  'Telemetry changed before fan start.')
-            if self.active == 'test':
-                check(readings['cr'] == 0 and readings['cpu'] < START_TEMP and target[0] == QUIET_IDLE,
-                      'CPU fan no longer at rest. Retry at idle.')
-            elif sample['cpu'] <= CPU_T[0] and readings['cpu'] < START_TEMP:
-                # The last sample fell out of band during the recovery save.
-                # No curve byte has changed. Require a fresh full interval.
-                self.quiet.floor = 0
-                self.quiet.requested_at = None
-                self.quiet.reason = 'Cooled before startup · waiting for 46 °C'
-                return
-        elif target[0] == 0:
-            readings = self.sensors.transition_readings(sample)
-            check(self.policy == 'quiet-stop' and not temperature_fault(readings)
-                  and self.now()-now <= 3 and 1400 <= readings['cr'] <= 6500,
-                  'Telemetry changed before fan stop.')
-            if readings['cpu'] > STOP_TEMP:
-                self.quiet.floor = old[0]
-                self.quiet.confirmed = True
-                self.quiet.released = False
-                self.quiet.cool_since = None
-                self.quiet.reason = 'Waiting for cooling'
-                return
-        elif target[0] == QUIET_IDLE:
-            readings = self.sensors.transition_readings(sample)
-            check(self.quiet.confirmed and 1400 <= readings['cr'] <= 6500
-                  and not temperature_fault(readings) and self.now()-now <= 3,
-                  'Quiet rotation or telemetry changed before the idle step.')
-            limit = FAST_TEMP if self.quiet.fast_release else CPU_T[0]
-            if readings['cpu'] > limit:
-                # The EC warmed while the recovery record was being saved.
-                # Preserve a still-valid normal cooldown, or restart an active
-                # thermal hold if the new reading exceeds 50 °C.
-                if self.quiet.fast_release or fallback:
-                    self.quiet.deadlines = fallback
-                    self.quiet.fast_until = None
-                    self.quiet.fast_47_until = None
-                self.quiet.floor = old[0]
-                self.quiet.thermal_floor(readings['cpu'], self.now(), QUIET_IDLE)
-                self.quiet.reason = 'Temperature rose during cooldown'
-                if self.policy == 'quiet-stop':
-                    self.quiet.cool_since = self.quiet.low_since = None
-                return
-        self.board.update_quiet(old, target)
-        self.effective = (target, GPU)
-        if self.policy == 'quiet-stop':
-            if old[0] > QUIET_IDLE and target[0] == QUIET_IDLE:
-                # The dwell starts only after successful hardware readback.
-                self.quiet.low_since = self.now()
-            if old[0] == 0:
-                sample['quiet_start'] = ('trial' if self.active == 'test' else
-                                    'hot' if sample['cpu'] > CPU_T[0] else 'early')
-
-    def advance_calibration(self):
-        cal = self.calibration
-        target = calibration_curve(CAL_STEPS[len(cal.rows)])
-        self.board.verify()
-        check(self.tables() == self.effective, 'Fan curve changed externally.')
-        self.io.save(dict(kind='calibrate', previous=cal.speed, speed=target[0][0]))
-        # Recheck after the synchronous recovery record write.
-        sample = self.sensors.readings()
-        check(sample['mode'] == ADV and not sample['boost'] and self.tables() == self.effective,
-              'Controller settings changed during calibration.')
-        check(10 <= sample['cpu'] < 50 and 10 <= sample['gpu'] < 50 and 1200 <= sample['cr'] <= 6000
-              and abs(sample['cr']-cal.rows[-1]['rpm']) <= 0.1*cal.rows[-1]['rpm']
-              and self.now()-cal.last <= 3, 'Idle readings changed before the next step.')
-        self.board.write_calibration_step(target[0][0])
-        check(self.tables() == target, 'Calibration readback failed.')
-        self.effective = target
-        cal.advance(self.now())
-
-    def calibration_tick(self, sample, now):
-        cal = self.calibration
-        try:
-            if sample['mode'] != ADV or sample['boost'] or self.tables() != self.effective:
-                reason = 'Controller settings changed externally.'
-            else:
-                reason = cal.observe(sample, now)
-            if not reason and cal.rows and cal.rows[-1]['speed'] == cal.speed:
-                self.advance_calibration()
-        except Exception:
-            self.restore()
-            raise
-        if reason:
-            self.restore()
-            if len(cal.rows) < len(CAL_STEPS):
-                reason = f'Stopped at {cal.speed}%. '+reason
-            self.notice = reason+' '+self.notice
-            return self.sensors.readings()
-        return sample
 
     def tick(self):
         sample = self.sensors.readings()
@@ -402,7 +303,7 @@ class Controller:
         elif action:
             cause = ''
             done = limit and elapsed >= limit
-            if action == 'test' and self.preset:
+            if action == 'test' and (self.preset or self.hold_policy):
                 if now-self.trial_last > 5:
                     cause = 'Preset validation interrupted.'
                 self.trial_last = now
@@ -457,7 +358,7 @@ class Controller:
                     self.notice = 'Trial reached high temperatures. Automatic restored. Retest at idle.'
                 elif action == 'test':
                     if self.profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED):
-                        self.custom_trials.append(profiles.custom_key(self.seq, self.policy))
+                        self.custom_trials.append(profiles.custom_key(self.seq, self.policy, self.holds))
                         del self.custom_trials[:-40]
                     self.approved = self.seq
                     self.approved_policy = self.policy
@@ -472,6 +373,17 @@ class Controller:
                         self.notice = (f'Cycle verified · sampled startup peak {peak:,} RPM. '
                                      'Automatic restored. Apply only if the start sounded quiet.')
                 sample = self.sensors.readings()
+                if action == 'boost' and not cause:
+                    self.sensors.diagnostics(sample, active=False)
+            elif self.hold_policy:
+                try:
+                    self.adjust_holds(sample, now)
+                    sample['held_minimum'] = [row[0] for row in self.effective]
+                except Exception:
+                    self.approved = self.approved_policy = None
+                    self.custom_trials.clear()
+                    self.restore()
+                    raise
             elif self.quiet:
                 previous_floor = self.quiet.floor
                 try:
@@ -542,7 +454,7 @@ def automatic_sample(c):
 
 def park(c, control):
     check(control and c.active == 'apply' and c.changed, 'No applied session to resume.')
-    custom = (c.profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED)
+    custom = (not c.hold_policy and c.profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED)
               and profiles.custom_key(c.seq, c.profile.policy) in c.custom_trials)
     check(c.profile.direct or c.trials.matches(c.profile.name, c.turbo_requested) or custom,
           'Only eligible applied profiles can resume.')

@@ -5,11 +5,11 @@ from unittest.mock import patch, MagicMock
 
 import controller as core
 from demo import Dummy, SimTurbo
-import test_close
-import test_switching
+from tests import test_close
+from tests import test_switching
 
 if test_close.gi:
-    from session_power import Rules, SourceChange
+    from desktop.session_power import Rules, SourceChange
 
 
 class HelperPowerTests(unittest.TestCase):
@@ -187,7 +187,7 @@ class PowerEventsTests(unittest.TestCase):
         self.assertEqual(len(self.commands()), 2)
 
     def settle(self):
-        with patch('session_power.GLib.timeout_add') as later:
+        with patch('desktop.session_power.GLib.timeout_add') as later:
             self.a.events.resume()
             _, callback, plan = later.call_args.args
             return lambda: callback(plan)
@@ -301,7 +301,7 @@ class PowerEventsTests(unittest.TestCase):
         a = self.a
         self.hidden()
         self.park()
-        with patch('session_power.GLib.timeout_add'):
+        with patch('desktop.session_power.GLib.timeout_add'):
             a.tray_status(False)
             token = a.tray_loss
         self.settle()()
@@ -316,7 +316,7 @@ class PowerEventsTests(unittest.TestCase):
     def test_locked_desktop_and_late_registration(self):
         a = self.a
         self.hidden()
-        with patch('session_power.GLib.timeout_add') as later:
+        with patch('desktop.session_power.GLib.timeout_add') as later:
             a.tray_status(False)
             old = a.tray_loss
             a.check_tray_loss(old)
@@ -336,7 +336,7 @@ class PowerEventsTests(unittest.TestCase):
     def test_warning_during_tray_loss_is_immediate(self):
         a = self.a
         self.hidden()
-        with patch('session_power.GLib.timeout_add'):
+        with patch('desktop.session_power.GLib.timeout_add'):
             a.tray_status(False)
         a.receive(a.proc, dict(self.quiet, cpu=81, warning='High temperature'))
         a.win.present.assert_called_once()
@@ -344,7 +344,7 @@ class PowerEventsTests(unittest.TestCase):
     def test_manual_show_cancels_tray_fallback(self):
         a = self.a
         self.hidden()
-        with patch('session_power.GLib.timeout_add'):
+        with patch('desktop.session_power.GLib.timeout_add'):
             a.tray_status(False)
         token = a.tray_loss
         a.present_window()
@@ -423,7 +423,7 @@ class PowerEventsTests(unittest.TestCase):
         self.assertEqual(self.commands(), [])
 
     def test_guard_drops_delay_but_keeps_wake_subscription(self):
-        from sleep_guard import SleepGuard, Gio, GLib
+        from desktop.sleep_guard import SleepGuard, Gio, GLib
         guard = SleepGuard(MagicMock(), MagicMock())
         with patch.object(Gio, 'bus_get_sync') as connect:
             bus = connect.return_value

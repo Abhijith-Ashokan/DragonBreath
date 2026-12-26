@@ -2,7 +2,7 @@
 import math
 import statistics
 
-from .profiles import CAL_STEPS, CPU, CPU_T, QUIET_IDLE
+from .profiles import CAL_STEPS, GPU_STEPS, CPU, CPU_T, GPU_T, QUIET_IDLE
 from .sensors import temperature_fault
 
 DOWN_DELAY = 30
@@ -294,18 +294,53 @@ CAL_STEP_SECONDS = 20
 CAL_SETTLE = 12
 
 
+class CurveHolds:
+    """Hold only extra airflow. The edited curves remain the lower bound."""
+    def __init__(self, pair, durations, now):
+        self.pair = pair
+        self.durations = durations
+        self.until = [{}, {}]
+        self.last = now
+
+    def update(self, sample, now):
+        if not 0 <= now-self.last <= 3:
+            raise ValueError('Custom curve readings interrupted.')
+        self.last = now
+        rows = []
+        for row, chip, temps, seconds, deadlines in zip(
+                self.pair, ('cpu', 'gpu'), (CPU_T, GPU_T), self.durations, self.until):
+            if seconds:
+                for threshold, speed in zip(temps, row[1:]):
+                    if speed <= row[0]:
+                        continue
+                    if sample[chip] > threshold:
+                        deadlines[threshold] = None
+                    elif threshold in deadlines:
+                        if deadlines[threshold] is None:
+                            deadlines[threshold] = now + seconds
+                        elif now >= deadlines[threshold]:
+                            del deadlines[threshold]
+            floor = row[temps.index(max(deadlines))+1] if deadlines else row[0]
+            rows.append(tuple(max(floor, value) for value in row))
+        return tuple(rows)
+
+
 class Calibration:
-    def __init__(self, now):
+    def __init__(self, now, gpu=False):
+        self.gpu = gpu
+        self.steps = GPU_STEPS if gpu else CAL_STEPS
+        self.chip = 'GPU' if gpu else 'CPU'
+        self.key = 'gr' if gpu else 'cr'
         self.started = self.last = self.step_start = now
         self.rows = []
         self.samples = []
         self.spinning = False
-        self.speed = CAL_STEPS[0]
+        self.speed = self.steps[0]
 
     def observe(self, s, now):
         """Return a reason to end, or an empty string to continue."""
         age = now-self.step_start
-        rpm = s['cr']
+        rpm = s[self.key]
         fault = temperature_fault(s, calibration=True)
         if fault:
             return fault
@@ -315,10 +350,10 @@ class Calibration:
         if not self.spinning and age < 6 and rpm < 1200:
             return ''
         if not 1200 <= rpm <= 6000:
-            return 'CPU fan stopped or RPM outside calibration limits.'
+            return f'{self.chip} fan stopped or RPM outside calibration limits.'
         self.spinning = True
         if self.rows and rpm < 0.7*self.rows[-1]['rpm']:
-            return 'CPU speed dropped too quickly.'
+            return f'{self.chip} speed dropped too quickly.'
         if age < CAL_SETTLE:
             return ''
         # Avoid counting bursts of requests as independent samples.
@@ -333,21 +368,23 @@ class Calibration:
         if max(values)-min(values) > 0.1*mid:
             return 'RPM did not settle.'
         if not self.rows and mid < 1800:
-            return 'Unexpectedly slow 40% baseline.'
-        if self.rows and mid > self.rows[-1]['rpm']*1.1:
+            return f'Unexpectedly slow {self.steps[0]}% baseline.'
+        if self.gpu and self.rows and mid < self.rows[-1]['rpm']*0.9:
+            return 'GPU speed fell unexpectedly.'
+        if not self.gpu and self.rows and mid > self.rows[-1]['rpm']*1.1:
             return 'CPU speed rose unexpectedly.'
         self.rows.append(dict(speed=self.speed, rpm=mid, low=min(values), high=max(values)))
-        if len(self.rows) == len(CAL_STEPS):
+        if len(self.rows) == len(self.steps):
             return 'Calibration complete.'
         return ''
 
     def advance(self, now):
-        self.speed = CAL_STEPS[len(self.rows)]
+        self.speed = self.steps[len(self.rows)]
         self.step_start = now
         self.samples.clear()
 
     def status(self, now, active):
         age = max(0, now-self.step_start)
-        return dict(rows=list(self.rows), speed=self.speed if active else None,
+        return dict(chip=self.chip, rows=list(self.rows), speed=self.speed if active else None,
                     remaining=max(0, math.ceil(CAL_STEP_SECONDS-age)) if active else 0,
                     phase='Settling' if age < CAL_SETTLE else 'Measuring')

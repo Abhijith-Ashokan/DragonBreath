@@ -7,12 +7,12 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from diagnostics import csv_text
-from run_stats import RunHistory
-from test_diagnostics import LOW, sample
+from desktop.diagnostics import csv_text
+from desktop.run_stats import RunHistory
+from tests.test_diagnostics import LOW, sample
 
 try:
-    from power_status import Gio, GLib, PowerStatus, UPOWER, PROFILES, LEGACY
+    from desktop.power_status import Gio, GLib, PowerStatus, UPOWER, PROFILES, LEGACY
 except ImportError:
     Gio = None
 
@@ -20,7 +20,7 @@ except ImportError:
 @unittest.skipUnless(Gio, 'Needs PyGObject')
 class PowerStatusTests(unittest.TestCase):
     def setUp(self):
-        freq = patch('power_status.cpu_frequency_mhz', return_value=1800)
+        freq = patch('desktop.power_status.cpu_frequency_mhz', return_value=1800)
         freq.start()
         self.addCleanup(freq.stop)
         with patch.object(Gio.DBusProxy, 'new_for_bus') as watch:
@@ -83,7 +83,7 @@ class PowerStatusTests(unittest.TestCase):
 class FrequencyTests(unittest.TestCase):
     def test_highest_readable_policy_and_missing_values(self):
         from pathlib import Path
-        from power_status import cpu_frequency_mhz
+        from desktop.power_status import cpu_frequency_mhz
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.assertIsNone(cpu_frequency_mhz(root))

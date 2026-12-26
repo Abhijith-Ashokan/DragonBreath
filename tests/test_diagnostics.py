@@ -9,9 +9,9 @@ from unittest.mock import patch, MagicMock
 
 import controller as core
 from demo import Dummy
-from diagnostics import Diagnostics, checked, csv_text, MAX_EVENTS
-from run_stats import RunHistory
-import test_close
+from desktop.diagnostics import Diagnostics, checked, csv_text, MAX_EVENTS
+from desktop.run_stats import RunHistory
+from tests import test_close
 
 PEAK = 0x004e
 LOW = 0x0101
@@ -158,7 +158,7 @@ class HistoryTests(unittest.TestCase):
         self.history=RunHistory(tmp.name)
 
     def test_checked_history_and_csv(self):
-        with patch('run_stats.time.monotonic') as clock:
+        with patch('desktop.run_stats.time.monotonic') as clock:
             for i in range(215):
                 clock.return_value=i
                 periods = [0,0] if i<10 else [PEAK,LOW,LOW] if i==10 else [LOW,LOW]

@@ -2,7 +2,7 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.5.5 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.6.0 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
@@ -11,52 +11,16 @@ Watch the CPU and GPU fans independently, see when they stop, and test a profile
 
 [Install on Ubuntu](#install-on-ubuntu) · [Try the demo](#run-without-installing) · [Choose a profile](#choose-a-fan-profile) · [Recovery](#manual-control-and-recovery)
 
-## New in v0.5.5
+## New in v0.6.0
 
-When an applied profile ends for sleep, DragonBreath now verifies Automatic and closes the helper before releasing its sleep delay. A clean exit keeps the dashboard hidden in the tray. With [resume enabled](docs/guide.md#power-and-sleep), eligible profiles still use the separate wake checks.
+**Feature development is paused.** Quiet and Balanced keep the same curves, timing and Turbo defaults. All new control options start off.
 
-## Changes in v0.5.4
+- **[Fan history](docs/guide.md#run-history)** compares both fans across runs. Check how long each stayed stopped, inspect RPM at the same controller percentage and find possible firmware ramps.
+- **[Calibration](docs/guide.md#gpu-fan-calibration)** records completed measurements for both fans. The experimental GPU test uses three factory speeds and requires confirmation.
+- **[Custom cooldowns](docs/guide.md#custom-cooldowns)** can hold higher airflow for 15 or 30 seconds after a temperature drop. Set CPU and GPU timing separately and test the exact combination first.
+- **[Desktop controls](docs/guide.md#application-profiles)** can follow an application during an authorized session, offer a profile at tray startup or return to an eligible profile after Cooler Boost.
 
-DragonBreath stays in the tray through brief tray restarts, normal wake and successful automatic profile switches. Warnings, failed resume checks and unexpected control loss still open the dashboard. [Tray and sleep behaviour](docs/guide.md#desktop-and-storage)
-
-## Changes in v0.5.3
-
-Unplugged while gaming? If heat is the only thing blocking a [power switch](docs/guide.md#power-and-sleep), DragonBreath keeps your current profile running. It retries once after the CPU stays below 70 °C and the GPU below 65 °C together for three seconds. A new power change or a manual profile choice cancels the pending switch.
-
-## Changes in v0.5.2
-
-In **Settings**, choose a startup preview, set per-profile Turbo limits and optionally follow Ubuntu’s **Power Saver**, **Balanced** and **Performance** modes. DragonBreath starts disconnected. Ubuntu keeps control of the desktop power mode.
-
-- A manual choice lasts until the next stable power change. A mapped desktop mode wins when it changes together with AC or battery.
-- Balanced, Steady and Performance can each disable Turbo for the trial or run. The defaults preserve the system setting. The helper checks that the trial matches the Turbo choice.
-- Saved custom curves can switch on power events and resume after sleep. Test each exact curve and Turbo combination in the current authorized session first.
-
-[Power and sleep](docs/guide.md#power-and-sleep) · [Turbo Boost](docs/guide.md#intel-turbo-boost)
-
-## Changes in v0.5.1
-
-**Settings → Power and sleep** adds two independent options. Both start off. Enable them before applying a built-in profile.
-
-- **Resume after sleep** restores Automatic first, then checks the controller and readings after wake before starting a new run. The same authorized helper stays open during sleep.
-- **Switch on power changes** lets you choose a profile for AC and battery. The initial choices are Balanced on AC and Quiet on battery. A manual selection stays active until a sustained change. Untested targets are skipped.
-
-[Power and sleep details](docs/guide.md#power-and-sleep) · No changes to fan curves, trial requirements or Ubuntu power profiles.
-
-## Changes in v0.5.0
-
-**Balanced** keeps the CPU fan spinning at a low speed for coding and everyday work. It uses continuous Quiet’s startup and adaptive cooling, leaves the system Turbo Boost setting alone and keeps the original GPU curve. Choose **Fan control → Balanced → Test 90 s** at idle. After the test returns to Automatic, check the readings before applying. Balanced is also available from the tray.
-
-**Custom profiles** can now save an opt-in Turbo limit with both curves. A change to either curve or the Turbo option needs a matching test. Quiet still remembers its own preferences. Steady and Performance keep their existing curves and respect the system Turbo setting. Cooler Boost remains a separate 60-second action.
-
-The Dashboard shows how many samples have arrived. Hover over the live graphs or a History plot to inspect a timestamp, temperatures and raw fan speeds. Hover over a curve to see its temperature band and requested speed. The banner and sidebar follow the active profile while you preview another one.
-
-[Testing Balanced and custom profiles](docs/guide.md#balanced-and-custom-profiles) · [Choosing a profile](#choose-a-fan-profile)
-
-## Changes in v0.4.20
-
-The Dashboard and Fan control graphs grow with the window. History places runs and comparisons side by side when two cards fit. Resizing keeps expanded details open. Settings stays centered on wide screens.
-
-In Quiet, a dashed **31% running** marker shows the CPU fan’s low running speed when the current minimum differs. The solid curve still shows the requested minimum, including 0% when a stop is allowed. The marker is a visual reference only. Fan control, Turbo Boost and cooldown timing are unchanged.
+The new hardware paths have simulator coverage only. Try the demo first. [Previous changes](CHANGELOG.md) · [Code layout](docs/guide.md#control-modules-and-packaging)
 
 ## App tour · v0.4.19 screenshots
 
@@ -66,7 +30,7 @@ The **Dashboard** plots both fans on one chart. Switch between RPM and temperatu
 
 ### Fan control
 
-Preview a preset while the current profile keeps running. Here, Quiet is active and Steady is selected for preview. **Switch to Steady** asks for confirmation. The controller, trial requirements and Quiet timings are unchanged.
+Preview a preset while the current profile keeps running. Here, Quiet is active and Steady is selected for preview. **Switch to Steady** asks for confirmation. The screenshots predate Balanced and the additional diagnostics.
 
 ![Fan control with Quiet active and the validated Steady curve selected for preview](docs/fan-control-v0419.webp)
 
@@ -89,72 +53,6 @@ Preview a preset while the current profile keeps running. Here, Quiet is active 
 From the source directory with the [demo dependencies](#run-without-installing) installed, run `/usr/bin/python3 -I capture_ui.py` as your regular user. Leave the window visible until it closes. The script saves five PNGs in a new `DragonBreath-UI-*` directory and creates a ZIP alongside it. It uses temporary settings and simulated readings without connecting to the hardware helper.
 
 </details>
-
-## Control modules in v0.4.18
-
-The editor and helper now share profile definitions. The helper still checks every incoming curve and trial independently. Quiet timing, fan speeds, Turbo ownership and the recovery record format are unchanged. Run history and CSV now identify specific failed Quiet transition checks when available.
-
-The [control modules and packaging checks](docs/guide.md#control-modules-and-packaging) can be tested without EC access. Publishing a matching GitHub Release runs the tests and attaches the Debian package and its SHA-256 checksum.
-
-## Coasting fans in v0.4.17
-
-A CPU or GPU fan slowing to a stop can briefly report less than 400 RPM. DragonBreath now accepts matching readings in this range when the fan can stop. The existing rotation checks still apply whenever cooling is required. Quiet timing, fan curves and Turbo settings are unchanged.
-
-## Sensor checks in v0.4.16
-
-**Sensor reliability.** During a profile, trial or Cooler Boost, the helper checks each fan speed against a second reading. On disagreement it takes a third. Two readings must agree on speed and on the applicable RPM limits. An isolated bad sample can be corrected within a poll. Unresolved readings or repeated corrections on the same fan trigger a return to Automatic.
-
-Implausible temperatures get two immediate rereads. Valid heat still takes effect immediately. Controller reads now retry `ETIME` within the existing limit. Fan curves, Quiet timing, Turbo behaviour and calibration limits are unchanged.
-
-**Run history → Fan events** and CSV retain recheck details and the last poll when a sensor fault ends a run. [Reading a fan event](docs/guide.md#reading-a-fan-event)
-
-## Profile switching in v0.4.15
-
-**Switch profiles from Fan control or the tray.** Choose Automatic, Quiet, Steady, Performance or a 60-second Cooler Boost. The checkmark follows the active mode. When switching, DragonBreath restores the original settings, checks the controller and temperatures again, then starts the confirmed action.
-
-| Destination | First use | Later use |
-|---|---|---|
-| Automatic | Restore original | Restore original |
-| Quiet | Apply directly | Apply directly |
-| Steady or Performance | Test each for 30 seconds, then apply | Apply the validated preset directly |
-| Custom | Test the exact pair | Test again after edits or a new control session |
-| Cooler Boost | Confirm the timed run | Returns to Automatic |
-
-The previous Quiet fan curves, timers and Turbo behaviour are unchanged. The editor remembers your last named selection and both Quiet options. **Launch and login remain disconnected.** Run history and CSV now include the app version and why a run ended. [Switching and trial details](docs/guide.md#switching-profiles)
-
-## Quiet CPU control in v0.4.14
-
-**Quiet now disables Intel Turbo Boost by default** for both fan-stop and continuous runs, including optional trials. This limits CPU boost across all apps and can slow demanding work. Uncheck **Disable Turbo Boost** before starting Quiet to keep your usual CPU settings. The app remembers this choice from v0.4.15 onward.
-
-The dashboard and tray show the observed Turbo setting. Closing to the tray keeps an applied Quiet run active. **Restore original** ends it and restores the previous Turbo setting after verifying Automatic fan control. If Turbo was already off, DragonBreath leaves it off. [Quiet settings and recovery](docs/guide.md#intel-turbo-boost)
-
-CSV exports add `turbo_enabled` and `cpu_freq_mhz`. Fan curves, cooling timers and the Ubuntu power profile are unchanged. The integrated switch has been observed in a short GL63 browsing session.
-
-## Power recording in v0.4.13
-
-**Export CSV** adds `power_source` and `power_profile` to each sample. You can now distinguish an unplugged Quiet run on Power Saver from a plugged-in Quiet run on Balanced, even when you change settings mid-run. The existing `profile` column still identifies the DragonBreath fan profile.
-
-**Run history** shows the most recent power readings. Expand **Sensor history** or **Fan events** for the values at a particular time. Missing values and data from earlier versions stay blank in CSV. [Power recording details](docs/guide.md#power-source-and-desktop-profile)
-
-Desktop power monitoring remains read-only.
-
-## Tray and launcher in v0.4.12
-
-- **Quiet mode** in the tray lets you apply Quiet or return to Automatic. Confirm the change in DragonBreath. The checkmark follows the running profile, including when the fan is stopped. **Run history** opens directly from the same menu.
-- **Start in tray at login** starts disconnected without an authentication prompt. The dashboard opens if the tray fails to register within ten seconds. Open the upgraded app once to migrate an existing, unmodified login entry.
-- **☰ → Dragon Center button…** copies the launcher command and opens GNOME Keyboard settings when you choose the setup action. Assign the button there if GNOME detects it. [Shortcut setup and fallback](docs/guide.md#dragon-center-button).
-
-The tray uses the same controller and confirmation checks as the dashboard.
-
-## Quiet and diagnostics in v0.4.11
-
-Quiet can release its **40% CPU minimum after five continuous seconds at or below 46 °C**, down from ten seconds. Both Quiet variants keep the independent 30-second fallback at or below 50 °C. Startup, high-temperature cooling, fan-stop conditions, GPU settings and Ubuntu power settings are unchanged. The fan can take longer to slow down than the request suggests.
-
-Investigate a noisy start from **Run history**. **Fan events** lists start requests, observed starts and conflicting RPM readings. **CPU fan statistics** compares the first reading with a second or third reading from the same controller. An asterisk beside live RPM indicates that the first value lacks confirmation.
-
-**Export CSV** saves every sample of a new run, including long tray sessions. A live export ends when you confirm the save. **Export partial CSV** identifies older runs with gaps. Compare the experimental EC percentages, Quiet minimum, raw and checked RPM, and optional CPU package watts. See [Reading a fan event](docs/guide.md#reading-a-fan-event) for the limits of these measurements.
-
-The new cooldown has simulator coverage. Actual RPM and noise still need testing on the GL63 8RC.
 
 ## Quiet timing
 
@@ -187,7 +85,7 @@ When a hold is active, Quiet with fan stop shows the threshold and the time rema
 
 If the 40% CPU setting sounds too loud, **Calibrate CPU** measures how the spinning fan responds to lower idle requests. The two-minute test records median RPM and the measured range at each completed step. Several percentages may produce the same speed. Try `dragonbreath --demo` first.
 
-Live calibration makes experimental controller writes below the usual idle request. A fan can stall. Keep the laptop awake and attended, close heavy workloads and read the [calibration guide](docs/guide.md#cpu-fan-calibration) first. Results stay in this session. Calibration does not establish a reliable starting speed or unlock **Apply profile**.
+Live calibration makes experimental controller writes below the usual idle request. A fan can stall. Keep the laptop awake and attended, close heavy workloads and read the [calibration guide](docs/guide.md#cpu-fan-calibration) first. Completed steps appear under **History → Calibration history**. Calibration does not establish a reliable starting speed or unlock **Apply profile**.
 
 ## Choose a fan profile
 
@@ -245,7 +143,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.5.5_all.deb
+sudo apt install ./gl63-fans_0.6.0_all.deb
 dragonbreath --demo
 ```
 

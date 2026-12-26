@@ -2,9 +2,9 @@
 from datetime import datetime, timedelta
 from gi.repository import Gtk, Adw, GLib, Pango
 
-from plots import draw_series, sample_index, sample_tip
+from desktop.plots import draw_series, sample_index, sample_tip
 from version import VERSION
-from session_power import CUSTOM, LAST, Rules, TARGETS
+from desktop.session_power import APP_KEYS, CUSTOM, LAST, Rules, TARGETS
 
 CSS = b"""
 .gl-body {padding: 14px 22px 18px;}
@@ -379,6 +379,24 @@ class Dashboard:
             note('Manual choices last until a stable change. If both change together, a mapped Ubuntu mode takes priority.'),
             note('Only applied profiles switch. Test saved custom curves in this control session before using them here.'),
             self.power_hint)
+        self.flags['return_boost'] = Gtk.CheckButton(label='Return to the previous profile after Cooler Boost')
+        self.automation.append(Gtk.Separator())
+        self.automation.append(self.flags['return_boost'])
+        self.automation.append(note('Only after the timer expires and verification succeeds. Stopping early leaves Automatic.'))
+        self.flags['prompt_login'] = Gtk.CheckButton(label='Offer the selected built-in profile at tray startup')
+        self.startup.append(self.flags['prompt_login'])
+        self.startup.append(note('Requires a tray host, confirmation and administrator authorization. Custom previews stay disconnected.'))
+        self.flags['applications'] = Gtk.CheckButton(label='Switch profiles when applications start or exit')
+        self.applications = add(box(True, 8, ('card', 'gl-card')), self.flags['applications'],
+            note('One exact executable name per profile, for your user only. First match wins. '
+                 'Changes must last three seconds during an eligible run. Leave unused rows empty.'))
+        self.app_names = {}
+        for key in APP_KEYS:
+            entry = Gtk.Entry(max_length=64, placeholder_text='Executable name', text=getattr(rules,key))
+            self.app_names[key] = entry
+            self.applications.append(add(box(False, 10), label(key[4:].title(),expand=True), entry))
+        self.app_feedback = note('')
+        add(self.applications, button('Save application names',self.save_names), self.app_feedback)
         self.refresh_targets()
         for widget in self.flags.values():
             widget.connect('toggled', self.change_rules)
@@ -400,6 +418,7 @@ class Dashboard:
         self.preferences = add(box(True, 12), label('Quiet preferences', 'heading'), quiet,
                                label('Disable Turbo Boost', 'heading'), self.limits,
                                label('Power and sleep', 'heading'), self.automation,
+                               label('Application profiles', 'heading'), self.applications,
                                label('Startup profile', 'heading'), self.startup,
                                label('Desktop', 'heading'), desktop, label('Recovery', 'heading'), recovery)
         return Adw.Clamp(maximum_size=860, tightening_threshold=720, child=self.preferences)
@@ -423,12 +442,26 @@ class Dashboard:
         self.targets.set_sensitive(rules.switch)
         self.modes.set_sensitive(rules.desktop)
 
+    def save_names(self):
+        if self.app.demo or not self.app.editable():
+            return
+        from dataclasses import replace
+        try:
+            values = {k: entry.get_text().strip() for k,entry in self.app_names.items()}
+            self.app.events.save(replace(self.app.events.rules, **values))
+            self.app_feedback.set_text('Application names saved.')
+        except ValueError as exc:
+            self.app_feedback.set_text(str(exc))
+        except OSError:
+            self.app_feedback.set_text('Could not save application names.')
+
     def change_rules(self, *_):
         if self.syncing or self.app.demo or not self.app.editable():
             return
         try:
             values = {key: w.get_active() for key, w in self.flags.items()}
             values.update({key: self.choices[key][w.get_selected()] for key, w in self.menus.items()})
+            values.update({key: getattr(self.app.events.rules,key) for key in APP_KEYS})
             rules = Rules(**values)
             self.app.events.save(rules)
         except (OSError, ValueError, IndexError):
@@ -511,7 +544,7 @@ class Dashboard:
         active = app.active_profile()
         mode = sample.get('active')
         self.quiet_hint.set_visible(bool(mode))
-        for group in (self.automation, self.limits, self.startup):
+        for group in (self.automation, self.limits, self.startup, self.applications):
             group.set_sensitive(not app.demo and app.editable() and not app.drag)
         if app.demo:
             self.power_hint.set_text('Power and sleep actions are unavailable in the demo.')

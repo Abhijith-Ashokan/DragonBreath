@@ -3,7 +3,7 @@ import sys
 import unittest
 from unittest.mock import patch, MagicMock
 
-import test_close
+from tests import test_close
 
 
 @unittest.skipUnless(test_close.gi, 'Needs PyGObject')
@@ -96,7 +96,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_chart_ticks_and_inclusive_first_band(self):
         import cairo
-        import plots
+        from desktop import plots
         ctx = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 720, 180))
         with patch.object(plots, 'caption', wraps=plots.caption) as caption:
             plots.draw_curve(ctx,720,180,[31,40,47,54,61,68,75],[50,57,64,71,78,85],False,True)
@@ -109,7 +109,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual([call.args[3] for call in caption.call_args_list][3:], expected)
 
     def test_history_two_column_boundary_and_single_card(self):
-        from dashboard import RunGrid
+        from desktop.dashboard import RunGrid
         threshold = 2 * RunGrid.MIN_CARD + RunGrid.GAP
         for count in (2, 3, 50):
             self.assertEqual(RunGrid.column_count(threshold-1, count), 1)
@@ -121,7 +121,7 @@ class DashboardTests(unittest.TestCase):
         app = self.app
         app.sample['quiet_floor'] = 0
         app.command = MagicMock()
-        with patch.object(self.gui, 'draw_curve') as draw:
+        with patch('desktop.profiles.draw_curve') as draw:
             for profile in ('Quiet','Steady','Automatic','Performance','Quiet'):
                 app.preview_preset(profile)
                 for chip in (0, 1):
@@ -150,12 +150,12 @@ class DashboardTests(unittest.TestCase):
         app.stamps.append(self.capture.datetime.now())
         app.refresh()
         app.view.samples.set_text.assert_any_call('Collecting samples · 1/60')
-        from dashboard import run_tip
+        from desktop.dashboard import run_tip
         self.assertIn('+48 s', run_tip(app.runs.current, 720, 688))
 
     def test_quiet_reference_keeps_all_seven_points(self):
         import cairo
-        import plots
+        from desktop import plots
         ctx = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 720, 180))
         for floor in (0,31,40,47):
             speeds = self.gui.core.quiet_curve(floor)
@@ -172,14 +172,14 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(plots.hit_test(720,180,speeds,*point), i)
 
     def test_missing_power_data_and_zero_watts(self):
-        from dashboard import power_values
+        from desktop.dashboard import power_values
         self.assertEqual(power_values({},{}),('—',)*4)
         self.assertEqual(power_values(dict(watts=0,turbo_enabled=False),dict(cpu_freq_mhz=1840,power_source='AC')),
                          ('0.0 W','1.84 GHz','Disabled','AC power'))
 
     def test_cairo_plot_with_gaps(self):
         import cairo
-        from plots import draw_series
+        from desktop.plots import draw_series
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32,640,150)
         for temp in (True,False):
             draw_series(cairo.Context(surface),640,150,[[30,None,38],[40,36,39]],True,temp)

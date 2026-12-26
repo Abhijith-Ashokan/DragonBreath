@@ -5,7 +5,7 @@ import unittest
 
 import controller
 from demo import Dummy
-from diagnostics import valid_event
+from desktop.diagnostics import valid_event
 from gl63_control import profiles
 
 

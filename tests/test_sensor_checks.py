@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 import controller as core
 from demo import Dummy
-from diagnostics import checked, csv_text
-from run_stats import RunHistory
-from test_fan_stop import command
+from desktop.diagnostics import checked, csv_text
+from desktop.run_stats import RunHistory
+from tests.test_fan_stop import command
 
 # Tachometer periods corresponding to 1,350, 1,904 and 1,859 RPM.
 LOW, OK, IDLE = 354, 251, 257

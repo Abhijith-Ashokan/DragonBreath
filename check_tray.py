@@ -1,7 +1,7 @@
 """Run only with dbus-run-session -- /usr/bin/python3 check_tray.py."""
 import time
 from gi.repository import Gio,GLib
-from tray import Tray, WATCH, ITEM, PATH, MENU, BAR, V
+from desktop.tray import Tray, WATCH, ITEM, PATH, MENU, BAR, V
 
 context=GLib.MainContext.default()
 def wait(f):

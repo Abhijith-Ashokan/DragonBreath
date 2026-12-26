@@ -9,8 +9,10 @@ import time
 import uuid
 
 from version import VERSION
-from preferences import atomic_output, atomic_text
-from diagnostics import Diagnostics, Recording, RECENT
+from desktop.fan_insights import Calibrations, Settled
+from gl63_control.sensors import checked
+from desktop.preferences import atomic_output, atomic_text
+from desktop.diagnostics import Diagnostics, Recording, RECENT
 
 MAX_HISTORY_BYTES = 8 * 1024 * 1024
 
@@ -91,6 +93,7 @@ class FanStats:
     peak: int = 0
     peak_sum: int = 0
     temperatures: dict = field(default_factory=dict)
+    settled: Settled | None = None
 
     def __post_init__(self):
         self._previous = None
@@ -103,8 +106,14 @@ class FanStats:
         return self.stopped_ms + self.low_ms + self.high_ms + self.other_ms
 
     def validate(self, samples, seconds):
+        if self.settled is not None:
+            if isinstance(self.settled, dict):
+                self.settled = Settled(**self.settled)
+            if not isinstance(self.settled, Settled):
+                raise ValueError('Invalid speed data')
+            self.settled.validate(samples)
         for key, value in vars(self).items():
-            if key.startswith('_') or key == 'temperatures':
+            if key.startswith('_') or key in ('temperatures','settled'):
                 continue
             if type(value) is not int or not 0 <= value <= max(samples*12000, (seconds+1)*1000):
                 raise ValueError('Invalid fan statistic')
@@ -179,7 +188,16 @@ class FanStats:
         return (f'Fan starts  {self.starts}     ·     Stopped  {self.share(self.stopped_ms)}'
                 f'     ·     Above 2,200 RPM  {self.share(self.high_ms)}')
 
-    def details(self):
+    def temperature_summary(self):
+        count = sum(self.temperatures.values())
+        average = sum(int(k)*v for k,v in self.temperatures.items()) / count
+        seen = 0
+        for key in sorted(self.temperatures,key=int):
+            seen += self.temperatures[key]
+            if seen*100 >= count*95:
+                return average, key
+
+    def details(self, chip='CPU'):
         def span(ms):
             return f'{ms/1000:,.1f} s  ({self.share(ms)})'
         lines = [f'Observed time   {self.covered/1000:,.1f} s',
@@ -199,14 +217,8 @@ class FanStats:
             lines.append(f'Startup peaks over 5 s   {self.peak_sum/self.starts:,.0f} RPM average'
                          f'   ·   {self.peak:,} RPM highest')
         if self.temperatures:
-            count = sum(self.temperatures.values())
-            average = sum(int(k)*v for k,v in self.temperatures.items()) / count
-            seen = 0
-            for key in sorted(self.temperatures,key=int):
-                seen += self.temperatures[key]
-                if seen*100 >= count*95:
-                    break
-            lines.append(f'CPU temperature   {average:.1f} °C average   ·   {key} °C at the 95th percentile')
+            average, key = self.temperature_summary()
+            lines.append(f'{chip} temperature   {average:.1f} °C average   ·   {key} °C at the 95th percentile')
         return '\n'.join(lines)
 
 
@@ -226,6 +238,8 @@ class Run:
     archive: str | None = None
     app_version: str | None = None
     end_reason: str | None = None
+    gpu_fan: FanStats | None = None
+    checked_gpu_fan: FanStats | None = None
 
     def __post_init__(self):
         # Runtime-only state, excluded from the history index.
@@ -307,6 +321,17 @@ class Run:
                 raise ValueError('Incomplete diagnostic history')
             self.diagnostics.validate(self.samples, self.seconds)
             self.checked_fan.validate(self.samples, self.seconds)
+        for key in ('gpu_fan', 'checked_gpu_fan'):
+            stats = getattr(self, key)
+            if stats is not None:
+                if isinstance(stats, dict):
+                    stats = FanStats(**stats)
+                    setattr(self, key, stats)
+                if not isinstance(stats, FanStats):
+                    raise ValueError('Invalid GPU statistics')
+                stats.validate(self.samples, self.seconds)
+        if self.checked_gpu_fan and not (self.gpu_fan and self.diagnostics):
+            raise ValueError('Incomplete GPU history')
         if not isinstance(self.trace, list) or len(self.trace) > TRACE_LIMIT:
             raise ValueError('Invalid history length')
         for row in self.trace:
@@ -324,6 +349,7 @@ class RunHistory:
     def __init__(self, base=None):
         state = Path(base or os.getenv('XDG_STATE_HOME') or Path.home()/'.local/state')
         self.path = state/'dragonbreath'/'runs.json'
+        self.calibrations = Calibrations(self.path.with_name('calibrations.json'))
         self.folder = self.path.parent/'recordings'
         self.current = None
         self.completed = []
@@ -348,6 +374,7 @@ class RunHistory:
             self.error = 'Could not load run history. This session stays in memory.'
 
     def update(self, sample, profile):
+        self.calibrations.update(sample)
         kind = sample.get('active')
         fault = sample.get('fault_sample')
         if not kind and fault and fault.get('active') in KINDS:
@@ -365,16 +392,24 @@ class RunHistory:
         self.current.seconds = int(elapsed)
         if self.current.fan is None:
             self.current.fan = FanStats()
-        self.current.fan.observe(sample, int(elapsed * 1000))
+            self.current.gpu_fan = FanStats()
+        ms = int(elapsed * 1000)
+        self.current.fan.observe(sample, ms)
+        self.current.gpu_fan.observe(dict(cpu=sample.get('gpu'), cr=sample.get('gr')), ms)
         self.current.observe(sample)
         if sample.get('cpu_periods') and sample.get('gpu_periods'):
             if self.current.diagnostics is None:
                 self.current.diagnostics = Diagnostics()
                 self.current._recording = Recording()
-                self.current.checked_fan = FanStats()
-            ms = int(elapsed * 1000)
+                self.current.checked_fan = FanStats(settled=Settled())
+                self.current.checked_gpu_fan = FanStats(settled=Settled())
             speed = self.current.diagnostics.observe(sample, self.current.samples, ms)
             self.current.checked_fan.observe(dict(sample, cr=speed), ms)
+            gpu_speed = checked(sample['gpu_periods'])[0]
+            self.current.checked_gpu_fan.observe(dict(cpu=sample['gpu'], cr=gpu_speed), ms)
+            if kind != 'boost':
+                self.current.checked_fan.settled.observe(sample.get('cpu_pct'), speed, ms)
+                self.current.checked_gpu_fan.settled.observe(sample.get('gpu_pct'), gpu_speed, ms)
             self.current._recording.append(self.current.diagnostics.recent[-1])
 
     def finish(self, interrupted=False, reason=None):

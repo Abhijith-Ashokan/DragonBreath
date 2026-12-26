@@ -2,7 +2,7 @@
 from pathlib import Path
 from gi.repository import Gio, GLib
 
-from diagnostics import POWER_PROFILES
+from desktop.diagnostics import POWER_PROFILES
 
 UPOWER = 'org.freedesktop.UPower'
 PROFILES = 'org.freedesktop.UPower.PowerProfiles'

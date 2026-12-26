@@ -46,6 +46,12 @@ def restore_settings(board, data, turbo, trials, *, interrupted):
                       'Invalid calibration recovery sequence.')
             else:
                 check(data['speed'] == CAL_STEPS[0], 'Invalid calibration baseline.')
+        elif 'previous_pair' in data:
+            check(data['kind'] in ('test', 'apply', 'gpu-calibration')
+                  and data.get('policy') in ('fixed', 'custom-no-turbo')
+                  and 'preset' not in data, 'Unexpected adaptive recovery record.')
+            previous = curves(*data['previous_pair'])
+            intended = curves(data['cpu'], data['gpu'])
         elif 'previous_cpu' in data:
             check(data['kind'] in ('test', 'apply') and tuple(data['gpu']) == GPU,
                   'Unexpected Quiet recovery record.')

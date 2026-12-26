@@ -2,7 +2,7 @@
 from pathlib import Path
 import cairo
 from gl63_control.profiles import CPU_T,GPU_T,GPU
-from plots import draw_curve
+from desktop.plots import draw_curve
 
 def preview(path, speeds, gpu, focus):
     surface=cairo.ImageSurface(cairo.FORMAT_ARGB32,1520,284)

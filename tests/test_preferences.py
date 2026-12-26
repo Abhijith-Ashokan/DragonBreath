@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from controller import CPU,GPU
-from preferences import Preferences,START,LEGACY_START
+from desktop.preferences import Preferences,START,LEGACY_START
 
 
 class ProfileTests(unittest.TestCase):

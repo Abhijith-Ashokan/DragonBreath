@@ -11,6 +11,7 @@ QUIET_CPU = (QUIET_IDLE,) + CPU[1:]
 STOP_TRIAL = 120
 # Calibration alone may step below the Quiet idle request.
 # A successful run measures sustained rotation, never cold-start ability.
+GPU_STEPS = GPU[1:4]
 CAL_STEPS = (40, 37, 34, 31, 28, 25)
 
 
@@ -96,9 +97,21 @@ def calibration_curve(speed):
     return ((speed,)+CPU[1:], GPU)
 
 
-def custom_key(pair, policy):
+def gpu_calibration_curve(speed):
+    check(type(speed) is int and speed in GPU_STEPS, 'Invalid GPU calibration step.')
+    return CPU, tuple(max(speed, point) for point in GPU)
+
+
+def hold_times(values):
+    check(type(values) in (tuple, list) and len(values) == 2 and
+          all(type(v) is int and v in (0, 15, 30) for v in values), 'Invalid custom cooldown.')
+    return tuple(values)
+
+
+def custom_key(pair, policy, holds=(0, 0)):
     """Compact, lossless key for the two validated curves and their Turbo choice."""
-    return bytes([int(policy == CUSTOM_LIMITED.policy), *pair[0], *pair[1]]).hex()
+    suffix = hold_times(holds) if any(holds) else ()
+    return bytes([int(policy == CUSTOM_LIMITED.policy), *pair[0], *pair[1], *suffix]).hex()
 
 
 def validate_pair(profile, cpu, gpu):

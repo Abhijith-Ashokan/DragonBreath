@@ -20,7 +20,7 @@ MAX_EVENTS = 12
 RECENT = 180
 REQUESTS = ('early', 'hot', 'trial')
 EVENTS = ('CPU start', 'Possible firmware start', 'GPU start', 'CPU recheck',
-          'GPU recheck', 'CPU high startup', 'GPU high startup')
+          'GPU recheck', 'Possible firmware ramp', 'CPU high startup', 'GPU high startup')
 
 
 def valid_event(tag):
@@ -102,10 +102,13 @@ class Diagnostics:
     disagreements: list = field(default_factory=lambda: [0, 0])
     missing: list = field(default_factory=lambda: [0, 0])
     possible: int = 0
+    ramps: int = 0
 
     def __post_init__(self):
         self._start = [None, None]
         self._ends = []
+        self._base = self._rise = None
+        self._tagged = False
 
     def validate(self, samples, seconds):
         for counts, limit in ((self.disagreements,samples), (self.missing,samples),
@@ -115,6 +118,7 @@ class Diagnostics:
                         (type(n) is not int or not 0 <= n <= limit) for n in counts)):
                 raise ValueError('Invalid diagnostic totals')
         if (type(self.possible) is not int or not 0 <= self.possible <= samples
+                or type(self.ramps) is not int or not 0 <= self.ramps <= samples
                 or not isinstance(self.windows,list) or len(self.windows)>MAX_EVENTS):
             raise ValueError('Invalid event history')
         for rows, limit in [(self.recent, RECENT)] + [(w, 2*WINDOW+1) for w in self.windows]:
@@ -130,6 +134,30 @@ class Diagnostics:
                     raise ValueError('Unordered diagnostic rows')
                 rows[i] = row
                 previous = row.number
+
+    def ramp(self, row, prev, speed):
+        # Exclude floor changes, spin-up, coasting and missing evidence.
+        if (not prev or row.minimum != prev.minimum or row.minimum not in (0, 31)
+                or row.request or not speed or speed < 1400 or row.cpu_pct is None):
+            self._base = self._rise = None
+        elif row.cpu_pct == row.minimum:
+            since = self._base[0] if self._base and self._rise is None else row.ms
+            self._rise = None
+            self._tagged = False
+            self._base = (since, speed)
+        elif self._base and row.cpu_pct > row.minimum:
+            if self._rise is None:
+                if prev.ms-self._base[0] < 5000:
+                    self._base = None
+                    return
+                self._rise = row.ms
+            elif (not self._tagged and row.ms-self._rise >= 750
+                  and speed >= self._base[1]+200):
+                self._tagged = True
+                self.ramps += 1
+                row.events.append('Possible firmware ramp')
+        else:
+            self._base = self._rise = None
 
     def observe(self, sample, number, ms):
         source = sample.get('power_source')
@@ -159,6 +187,8 @@ class Diagnostics:
                 self.missing[i] += 1
             else:
                 self.verified_peaks[i] = max(self.verified_peaks[i] or 0,speed)
+            if i == 0:
+                self.ramp(row, prev, speed)
             before = checked(getattr(prev,key))[0] if prev else None
             if speed and before == 0:
                 self._start[i] = ms
@@ -224,7 +254,8 @@ class Diagnostics:
                 f'GPU {display(self.verified_peaks[1])} RPM\n'
                 f'Disagreements   CPU {self.disagreements[0]}   ·   GPU {self.disagreements[1]}'
                 f'     Unverified   CPU {self.missing[0]}   ·   GPU {self.missing[1]}\n'
-                f'Possible firmware starts during Quiet fan stop   {self.possible}')
+                f'Possible firmware starts during Quiet fan stop   {self.possible}\n'
+                f'Possible firmware ramps at unchanged minimum   {self.ramps}')
 
     def table(self):
         lines = ['     s   CPU Intel CPU raw Checked EC% Min%      W   GPU GPU raw Checked EC%   Source    Power profile    Turbo    MHz']

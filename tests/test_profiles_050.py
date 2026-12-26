@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import controller as core
 from demo import Dummy, SimTurbo
-from preferences import Preferences
-from plots import curve_tip, sample_index, sample_tip, time_ticks
+from desktop.preferences import Preferences
+from desktop.plots import curve_tip, sample_index, sample_tip, time_ticks
 
 
 class Profiles(unittest.TestCase):

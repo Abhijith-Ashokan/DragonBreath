@@ -5,13 +5,13 @@ import unittest
 from unittest.mock import patch, MagicMock
 
 import controller as core
-import test_close
-import test_profiles_050
-import test_session_power
-import test_switching
+from tests import test_close
+from tests import test_profiles_050
+from tests import test_session_power
+from tests import test_switching
 
 if test_close.gi:
-    from session_power import Rules, CUSTOM, KEEP, LAST, eligible
+    from desktop.session_power import Rules, CUSTOM, KEEP, LAST, eligible
 
 
 class TrialPowerTests(unittest.TestCase):

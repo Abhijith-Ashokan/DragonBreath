@@ -2,12 +2,14 @@
 from dataclasses import asdict, dataclass
 import json
 import time
+import os
+import re
 
 from gi.repository import GLib
 
 import controller as core
-from diagnostics import POWER_PROFILES
-from preferences import atomic_text
+from desktop.diagnostics import POWER_PROFILES
+from desktop.preferences import atomic_text
 
 KEEP = 'Keep current'
 LAST = 'Last selection'
@@ -15,6 +17,31 @@ CUSTOM = 'Custom · '
 TARGETS = (KEEP, *core.profiles.BUILTINS)
 SOURCES = ('AC', 'Battery')
 MODES = ('saver', 'normal', 'fast')
+
+
+APP_KEYS = ('app_quiet', 'app_balanced', 'app_steady', 'app_performance')
+
+
+def running_target(rules, proc='/proc'):
+    """Only match basenames of this user's executable links. No command lines."""
+    wanted = [(getattr(rules, key), key[4:].title()) for key in APP_KEYS if getattr(rules, key)]
+    if not rules.applications or not wanted:
+        return KEEP
+    uid = os.getuid()
+    found = set()
+    try:
+        with os.scandir(proc) as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    if entry.stat(follow_symlinks=False).st_uid == uid:
+                        found.add(os.path.basename(os.readlink(entry.path+'/exe')))
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    continue
+    except OSError:
+        return None
+    return next((target for name, target in wanted if name in found), KEEP)
 
 
 def valid_target(key):
@@ -36,9 +63,22 @@ class Rules:
     limit_balanced: bool = False
     limit_steady: bool = False
     limit_performance: bool = False
+    return_boost: bool = False
+    prompt_login: bool = False
+    applications: bool = False
+    app_quiet: str = ''
+    app_balanced: str = ''
+    app_steady: str = ''
+    app_performance: str = ''
 
     def __post_init__(self):
+        names = [getattr(self, k) for k in APP_KEYS]
+        if (any(type(name) is not str or not re.fullmatch(r'[A-Za-z0-9_.+ -]{0,64}', name)
+                or name != name.strip() for name in names)
+                or len(set(names)-{''}) != sum(bool(n) for n in names)):
+            raise ValueError('Enter distinct executable names without paths.')
         if (any(type(flag) is not bool for flag in (self.resume, self.switch, self.desktop,
+                self.return_boost, self.prompt_login, self.applications,
                 self.limit_balanced, self.limit_steady, self.limit_performance))
                 or not all(valid_target(k) for k in (self.ac, self.battery, self.saver, self.normal, self.fast))
                 or (self.startup != LAST and (self.startup == KEEP or not valid_target(self.startup)))):
@@ -50,7 +90,8 @@ class Rules:
             with path.open(encoding='utf-8') as stream:
                 data = json.loads(stream.read(4097))
                 if (stream.read(1) or not isinstance(data, dict) or
-                        set(data) not in ({'resume','switch','ac','battery'}, set(cls.__annotations__))):
+                        set(data) not in ({'resume','switch','ac','battery'}, set(cls.__annotations__),
+                        set(cls.__annotations__)-set(APP_KEYS)-{'return_boost','prompt_login','applications'})):
                     return cls()
                 return cls(**data)
         except (OSError, ValueError, TypeError, RecursionError):
@@ -108,6 +149,7 @@ class DeferredSwitch:
     current: str | tuple
     target: str | tuple
     cool_since: float | None = None
+    previous: str | tuple | None = None
 
 
 @dataclass
@@ -138,6 +180,8 @@ class SessionPower:
         self.reset()
 
     def reset(self):
+        self.boost_return = None
+        self.app_previous = self.app_candidate = self.app_baseline = self.app_transfer = None
         self.edge = SourceChange()
         self.plan = self.switch_source = self.deferred = None
         self.note = ''
@@ -165,6 +209,8 @@ class SessionPower:
 
     def current(self):
         a = self.app
+        if (a.sample or {}).get('held_minimum'):
+            return None
         current = a.active_profile()
         if current == 'Custom':
             if not a.saved_profile:
@@ -185,6 +231,30 @@ class SessionPower:
 
     def inputs(self):
         return self.rules.inputs(*self.snapshot())
+
+    def arm_boost(self):
+        self.boost_return = None
+        if self.rules.return_boost and self.app.guard.fd is not None:
+            current = self.current()
+            if self.valid(current, self.app.sample):
+                self.boost_return = (current, self.snapshot(), running_target(self.rules))
+
+    def after_boost(self, reply, source, mode):
+        plan, self.boost_return = self.boost_return, None
+        a = self.app
+        s = a.sample
+        if not plan or reply != 'read' or s.get('end_reason') != 'completed':
+            return
+        target, power, app_key = plan
+        if (a.control and a.proc and a.editable() and a.ready_to_start() and a.guard.fd is not None
+                and not a.tray_prompt and not s.get('fault_sample') and self.valid(target, s)
+                and all(core.checked(s.get(key, ()))[0] is not None
+                        for key in ('cpu_periods','gpu_periods'))
+                and power == (source, mode) and self.complete(self.rules.inputs(source, mode))
+                and app_key is not None and running_target(self.rules) == app_key):
+            a.start_target(target, 'apply')
+        else:
+            self.note = 'Boost ended. Previous profile left off. Check readings and power.'
 
     def prepare(self):
         a = self.app
@@ -263,36 +333,68 @@ class SessionPower:
             self.deferred = None
             self.note = ''
 
+    def application_change(self, key, now, reset):
+        if reset or key is None or self.app_baseline is None:
+            self.app_baseline, self.app_candidate = key, None
+            return False
+        if key == self.app_baseline:
+            self.app_candidate = None
+        elif key != self.app_candidate:
+            self.app_candidate, self.app_since = key, now
+        elif now-self.app_since >= 3:
+            self.app_baseline, self.app_candidate = key, None
+            return True
+        return False
+
     def observe(self, source, reply, mode=None):
         a = self.app
-        if (a.demo or not (self.rules.switch or self.rules.desktop) or self.plan or
+        if (a.demo or not (self.rules.switch or self.rules.desktop or self.rules.applications) or self.plan or
                 (a.sample or {}).get('active') != 'apply'):
             self.cancel_deferred()
             self.edge = SourceChange()
+            self.app_previous = self.app_baseline = self.app_transfer = None
             return
         if reply == 'apply':
             self.cancel_deferred()
             self.edge = SourceChange()
             self.note = ''
         inputs = self.rules.inputs(source, mode)
+        app_key = running_target(self.rules)
+        expected = (*inputs, app_key)
+        now = time.monotonic()
+        app_changed = self.application_change(app_key, now, reply == 'apply')
+        if reply == 'apply':
+            self.app_previous, self.app_transfer = self.app_transfer, None
         # Cancel on the very first conflicting reading, even before debounce.
-        if self.deferred and inputs != self.deferred.inputs:
+        if self.deferred and expected != self.deferred.inputs:
             self.cancel_deferred()
         before = self.edge.baseline
-        now = time.monotonic()
-        if self.edge.observe(inputs[0], now, inputs[1]):
+        changed = self.edge.observe(inputs[0], now, inputs[1])
+        if changed or app_changed:
             self.note = ''
-            key = self.rules.target(before, inputs)
-            if key == KEEP:
-                return
             current = self.current()
-            target = self.resolve(key)
+            key = self.rules.target(before, inputs) if changed else KEEP
+            previous = None
+            if key != KEEP:
+                self.app_previous = None
+                target = self.resolve(key)
+            elif app_changed and not self.edge.candidate and self.complete(inputs):
+                if app_key == KEEP:
+                    target, self.app_previous = self.app_previous, None
+                    if not target:
+                        return
+                    key = target[0] if isinstance(target, tuple) else target
+                else:
+                    previous = self.app_previous or current
+                    key = target = app_key
+            else:
+                return
             if target == current or not self.valid(current, a.sample):
                 return
             if not self.valid(target, a.sample):
-                self.note = f'Power switch skipped. Check and test {key} before use.'
+                self.note = f'Profile switch skipped. Check and test {key} before use.'
                 return
-            self.try_switch(DeferredSwitch(inputs, current, target), now)
+            self.try_switch(DeferredSwitch(expected, current, target, previous=previous), now)
         elif self.deferred:
             self.try_switch(self.deferred, now)
 
@@ -323,6 +425,7 @@ class SessionPower:
             self.cancel_deferred()
         # One attempt only. The normal handoff verifies Automatic and checks
         # both the power inputs and the target again before applying.
+        self.app_transfer = change.previous
         self.switch_source = change.inputs
         a.begin_switch(change.target, 'apply')
 
@@ -330,9 +433,10 @@ class SessionPower:
         expected, self.switch_source = self.switch_source, None
         if not expected:
             return True
-        if (expected == self.rules.inputs(source, mode) and self.valid(target, self.app.sample)
+        if (expected == (*self.rules.inputs(source, mode), running_target(self.rules)) and self.valid(target, self.app.sample)
                 and self.app.ready_to_start() and self.app.guard.fd is not None):
             return True
+        self.app_transfer = None
         self.note = 'Switch cancelled. Check power and readings before applying again.'
         self.app.win.present()
         return False

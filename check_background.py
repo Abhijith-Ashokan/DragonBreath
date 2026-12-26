@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from diagnostics import csv_text
-from test_close import gui, GLib
+from desktop.diagnostics import csv_text
+from tests.test_close import gui, GLib
 
 
 def wait(check, timeout=4):

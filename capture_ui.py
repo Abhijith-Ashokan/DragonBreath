@@ -15,7 +15,7 @@ import dragonbreath as gui
 from dragonbreath import Adw, GLib
 import controller
 import demo
-import run_stats
+from desktop import run_stats
 
 
 def populate(app):

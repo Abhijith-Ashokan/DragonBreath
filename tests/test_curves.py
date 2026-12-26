@@ -1,7 +1,7 @@
 """The graph and original sliders must respect the same controller constraints."""
 import unittest
 from controller import CPU, GPU, curves
-from plots import adjust, hit_test, point_xy, drag_values, TOP, FOOT
+from desktop.plots import adjust, hit_test, point_xy, drag_values, TOP, FOOT
 
 class CurveTests(unittest.TestCase):
     def test_roundtrip(self):
@@ -46,7 +46,7 @@ class CurveTests(unittest.TestCase):
         except ImportError:
             self.skipTest('Needs pycairo')
         from controller import CPU_T,GPU_T
-        from plots import draw_history,draw_curve
+        from desktop.plots import draw_history,draw_curve
         for dark in (True,False):
             for gpu in (True,False):
                 surface=cairo.ImageSurface(cairo.FORMAT_ARGB32,720,142)

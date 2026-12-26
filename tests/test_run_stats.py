@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from run_stats import LIMIT, RunHistory
+from desktop.run_stats import LIMIT, RunHistory
 
 
 class RunTests(unittest.TestCase):
@@ -76,7 +76,7 @@ class RunTests(unittest.TestCase):
 
     def test_write_error_retains_data(self):
         self.send()
-        with patch('run_stats.atomic_text',side_effect=OSError('full')):
+        with patch('desktop.run_stats.atomic_text',side_effect=OSError('full')):
             self.send('')
         self.assertTrue(self.runs.error)
         self.assertEqual(len(self.runs.completed),1)
@@ -93,7 +93,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(path.read_text(),invalid)
 
     def test_trace_bounded_and_roundtrip(self):
-        from run_stats import TRACE_LIMIT
+        from desktop.run_stats import TRACE_LIMIT
         self.send(cpu=70, cr=3400)
         for _ in range(TRACE_LIMIT):
             self.send(cpu=52, intel=54, cr=2411, quiet_floor=31)
@@ -132,7 +132,7 @@ class RunTests(unittest.TestCase):
         self.assertFalse(RunHistory(self.base).writable)
 
     def test_package_detection_is_optional_and_specific(self):
-        from run_stats import IntelPackage
+        from desktop.run_stats import IntelPackage
         from pathlib import Path
         root=Path(self.base)
         self.assertIsNone(IntelPackage(root).read())
@@ -156,7 +156,7 @@ class RunTests(unittest.TestCase):
 
 class FanStatisticsTests(unittest.TestCase):
     def setUp(self):
-        from run_stats import FanStats
+        from desktop.run_stats import FanStats
         self.fan = FanStats()
 
     def sample(self, ms, rpm, cpu=36, floor=31, reason=None):
@@ -212,10 +212,10 @@ class FanStatisticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as base:
             runs=RunHistory(base)
             for i in range(201):
-                with patch('run_stats.time.monotonic',return_value=i):
+                with patch('desktop.run_stats.time.monotonic',return_value=i):
                     runs.update(dict(active='apply',cpu=54 if i<10 else 40,cr=0 if i==0 else 1850,
                                      quiet_start='early' if i==1 else None), 'Quiet')
-            with patch('run_stats.time.monotonic',return_value=201):
+            with patch('desktop.run_stats.time.monotonic',return_value=201):
                 runs.finish()
             run=RunHistory(base).completed[0]
             self.assertEqual(run.trace[0][0],21)

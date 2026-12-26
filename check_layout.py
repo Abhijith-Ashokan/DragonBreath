@@ -54,6 +54,11 @@ class LayoutCheck(Capture):
         yield
         grid = view.runs
         first, second = grid.cards
+        assert 'GPU temperature' in self.live_log[-2].get_text()
+        assert 'GPU' in self.live_log[-1].get_text()
+        assert 'GPU' in self.compare_rows[0][0].get_last_child().get_text()
+        assert not self.calibrate_gpu.get_sensitive()
+        assert not self.hold_row.get_visible()
         self.live_log[4].set_expanded(True)
         for size, columns in [(wide, 2), (normal, 1), (wide, 2)]:
             self.win.set_default_size(*size)
@@ -73,6 +78,8 @@ class LayoutCheck(Capture):
         assert 700 <= view.preferences.get_width() <= 860
         assert not view.automation.get_sensitive()  # Demo never enables real power actions.
         assert not view.resume.get_active() and not view.switch.get_active()
+        assert not any(view.flags[name].get_active() for name in ('applications','return_boost','prompt_login'))
+        assert not view.applications.get_sensitive()
         assert view.ac.get_selected_item().get_string() == 'Balanced'
         assert view.battery.get_selected_item().get_string() == 'Quiet'
         assert view.targets.get_width() <= view.preferences.get_width()

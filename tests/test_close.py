@@ -20,7 +20,7 @@ if gi:
 
     adw=MagicMock()
     adw.Application=App
-    spec=importlib.util.spec_from_file_location('desktop_test', Path(__file__).with_name('dragonbreath.py'))
+    spec=importlib.util.spec_from_file_location('desktop_test', Path(__file__).resolve().parents[1].joinpath('dragonbreath.py'))
     gui=importlib.util.module_from_spec(spec)
     with patch.object(gi,'require_foreign'), patch.object(gi,'require_version'), \
          patch.object(repo,'Adw',adw,create=True), patch.object(repo,'Gtk',MagicMock(),create=True), \
@@ -115,7 +115,7 @@ class CloseTests(unittest.TestCase):
                 time.sleep(.005)
                 self.assertLess(time.monotonic(),deadline)
         def sim(*args,**kwargs):
-            return popen([sys.executable,'-I',str(Path(__file__).with_name('demo.py'))],**kwargs)
+            return popen([sys.executable,'-I',str(Path(__file__).resolve().parents[1].joinpath('demo.py'))],**kwargs)
         popen=gui.subprocess.Popen
         a.win=None
         with patch.object(gui,'Tray'),patch.object(gui.subprocess,'Popen',side_effect=sim):
@@ -292,7 +292,7 @@ class CloseTests(unittest.TestCase):
         a.cal_card.set_visible.assert_called_with(False)
 
     def test_drag_preview_never_writes(self):
-        from plots import point_xy
+        from desktop.plots import point_xy
         a=self.a
         a.plot=MagicMock()
         a.plot.get_width.return_value=760
@@ -312,7 +312,7 @@ class CloseTests(unittest.TestCase):
         a.command.assert_not_called()
 
     def test_drag_lock(self):
-        from plots import point_xy
+        from desktop.plots import point_xy
         a=self.a
         a.plot=MagicMock()
         a.plot.get_width.return_value=740
@@ -328,7 +328,7 @@ class CloseTests(unittest.TestCase):
         a=self.a
         a.sync=MagicMock()
         a.plot=MagicMock()
-        with patch.object(gui,'Gdk') as keys:
+        with patch('desktop.profiles.Gdk') as keys:
             keys.KEY_Left,keys.KEY_Right,keys.KEY_Up,keys.KEY_Down=range(4)
             keys.ModifierType.SHIFT_MASK=1
             a.key_step(None,2,0,0)
@@ -454,7 +454,7 @@ class CloseTests(unittest.TestCase):
 
     def test_sleep_guard_releases_descriptor(self):
         import os
-        from sleep_guard import SleepGuard,Gio
+        from desktop.sleep_guard import SleepGuard,Gio
         prepare=MagicMock()
         guard=SleepGuard(prepare)
         with patch.object(Gio,'bus_get_sync') as connect:

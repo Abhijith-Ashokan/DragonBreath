@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import controller as core
 from demo import Dummy
-from test_quiet import quiet
+from tests.test_quiet import quiet
 
 
 class TurboTests(unittest.TestCase):
