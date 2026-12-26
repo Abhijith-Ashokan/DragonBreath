@@ -39,11 +39,15 @@ class PresetTrials:
     def __init__(self, directory=None):
         self.directory = directory
         self.passed = set()
+        self.limited = set()
         if directory is not None:
             for name in (*FIXED_PRESETS, profiles.BALANCED.name):
                 try:
-                    if self.path(name).read_bytes() == self.receipt(name):
-                        self.passed.add(name)
+                    data = self.path(name).read_bytes()
+                    if data == self.receipt(name):
+                        self.remember(name, False)
+                    elif data == self.receipt(name, True):
+                        self.remember(name, True)
                 except OSError:
                     pass
 
@@ -51,7 +55,10 @@ class PresetTrials:
         return self.directory / ('trial-' + name.lower() + '.json')
 
     @staticmethod
-    def receipt(name):
+    def receipt(name, limited=False):
+        if limited:
+            # Existing receipts remain valid exclusively for unchanged Turbo.
+            return json.dumps([2, 'disable_turbo', json.loads(PresetTrials.receipt(name))]).encode()
         if name == profiles.BALANCED.name:
             profile = profiles.BALANCED
             return json.dumps([1, FW.decode(), CPU_T, GPU_T, name, profile.pair,
@@ -62,19 +69,30 @@ class PresetTrials:
     def invalidate(self, name):
         if type(name) is str and name in self.passed:
             self.passed.remove(name)
+            self.limited.discard(name)
             if self.directory is not None:
                 self.path(name).unlink(missing_ok=True)
 
-    def approve(self, name):
+    def matches(self, name, limited):
+        return name in self.passed and (name in self.limited) == limited
+
+    def remember(self, name, limited):
+        self.passed.add(name)
+        if limited:
+            self.limited.add(name)
+        else:
+            self.limited.discard(name)
+
+    def approve(self, name, limited=False):
         if self.directory is not None:
             path = self.path(name)
             temp = path.with_suffix('.tmp')
             with temp.open('wb') as f:
-                f.write(self.receipt(name))
+                f.write(self.receipt(name, limited))
                 f.flush()
                 os.fsync(f.fileno())
             temp.replace(path)
-        self.passed.add(name)
+        self.remember(name, limited)
 
 
 TRANSITION_ERRORS = frozenset({
@@ -109,6 +127,7 @@ class Controller:
     def __init__(self, io, now=clock, power=None, turbo=None, trials=None):
         self.trials = trials or PresetTrials()
         self.preset = None
+        self.custom_trials = []
         self.sensors = SensorReader(io)
         self.board = Board(io)
         self.profile = profiles.CUSTOM
@@ -169,14 +188,15 @@ class Controller:
             check(action in ('test', 'apply'), 'Unknown fixed preset.')
         disable = cmd.get('disable_turbo', False)
         check(type(disable) is bool and ('disable_turbo' not in cmd or
-              (action in ('apply', 'test') and profile.direct)),
-              'Only built-in Quiet can request Intel Turbo Boost control.')
+              (action in ('apply', 'test') and (profile.direct or preset is not None))),
+              'Only a built-in fan profile can use this Turbo option.')
         # A distinct policy binds custom trial approval to the Turbo choice.
         disable = disable or profile is profiles.CUSTOM_LIMITED
         if action == 'calibrate':
             check(set(cmd) == {'op'}, 'Calibration uses the built-in sequence only.')
             check(sample['cpu'] < 45 and sample['gpu'] < 45, 'Calibration requires both chips below 45 °C.')
             self.approved = self.approved_policy = None
+            self.custom_trials.clear()
             seq = calibration_curve(CAL_STEPS[0])
         elif action == 'boost':
             check(policy == 'fixed', 'Boost cannot use Quiet.')
@@ -185,11 +205,16 @@ class Controller:
             seq = profiles.validate_pair(profile, cmd['cpu'], cmd['gpu'])
             if action == 'apply' and not profile.direct:
                 # Never grant a changed curve permission based on a GUI label.
-                tested = seq == self.approved and policy == self.approved_policy
-                check(tested or preset in self.trials.passed, 'Test this exact profile first.')
+                tested = (self.trials.matches(preset, disable) if preset else
+                          profiles.custom_key(seq, policy) in self.custom_trials)
+                check(tested, 'Test this exact profile first.')
             elif action == 'test':
                 self.approved = self.approved_policy = None
                 self.trials.invalidate(preset)
+                if profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED):
+                    key = profiles.custom_key(seq, policy)
+                    if key in self.custom_trials:
+                        self.custom_trials.remove(key)
         quiet = QuietPolicy() if policy in ('quiet', 'balanced') else None
         effective = seq
         if policy == 'quiet-stop':
@@ -231,6 +256,7 @@ class Controller:
             self.preset = preset
             self.active = action
             self.trial_hot = False
+            self.trial_turbo_conflict = False
             self.seq = seq
             self.effective = effective
             self.quiet = quiet
@@ -410,6 +436,9 @@ class Controller:
                     cause = cause.replace('Quiet', 'Balanced')
                 if cause and self.quiet:
                     sample['quiet_floor'] = self.quiet.floor
+                tested_limit = self.turbo_requested
+                if done and tested_limit and self.turbo.enabled() is not False:
+                    self.trial_turbo_conflict = True
                 self.restore()
                 end_reason = 'controller_fault' if cause else 'completed'
                 if cause:
@@ -418,18 +447,26 @@ class Controller:
                     fault_sample['sensor_events'].append('Restore after ' + cause)
                     self.trials.invalidate(self.preset)
                     self.approved = self.approved_policy = None
+                    self.custom_trials.clear()
                     self.notice = cause+' '+self.notice
+                elif action == 'test' and self.trial_turbo_conflict:
+                    end_reason = 'controller_fault'
+                    self.notice = 'Turbo Boost changed during the trial. Automatic restored. Retest before applying.'
                 elif action == 'test' and self.trial_hot:
                     end_reason = 'temperature_limit'
                     self.notice = 'Trial reached high temperatures. Automatic restored. Retest at idle.'
                 elif action == 'test':
+                    if self.profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED):
+                        self.custom_trials.append(profiles.custom_key(self.seq, self.policy))
+                        del self.custom_trials[:-40]
                     self.approved = self.seq
                     self.approved_policy = self.policy
                     self.notice = 'Trial complete. Automatic restored. Check the readings before applying.'
                     if self.preset:
                         try:
-                            self.trials.approve(self.preset)
+                            self.trials.approve(self.preset, tested_limit)
                         except OSError:
+                            self.trials.remember(self.preset, tested_limit)
                             self.notice = 'Trial passed. Approval is valid only in this session. Automatic restored.'
                     if peak is not None:
                         self.notice = (f'Cycle verified · sampled startup peak {peak:,} RPM. '
@@ -441,6 +478,7 @@ class Controller:
                     self.adjust_quiet(sample, now)
                 except Exception as error:
                     self.approved = self.approved_policy = None
+                    self.custom_trials.clear()
                     self.restore()
                     self.trials.invalidate(self.preset)
                     if isinstance(error, ValueError):
@@ -457,6 +495,8 @@ class Controller:
             sample['turbo_enabled'] = self.turbo.enabled()
             if self.active and self.turbo_requested and sample['turbo_enabled'] is not False:
                 # Never fight a power manager or drop cooling over a power setting.
+                if self.active == 'test':
+                    self.trial_turbo_conflict = True
                 if self.turbo_boot and sample['turbo_enabled'] is True:
                     record = dict(self.io.saved())
                     record.pop('restore_turbo_boot', None)
@@ -468,6 +508,8 @@ class Controller:
         if end_reason:
             sample['end_reason'] = end_reason
         sample['validated'] = sorted(self.trials.passed)
+        sample['limited_presets'] = sorted(self.trials.limited)
+        sample['custom_trials'] = self.custom_trials.copy()
         sample.update(active=self.active or '', remaining=max(0, math.ceil(limit-elapsed)) if limit and self.active else 0,
                  pending=self.pending, notice=self.notice, approved=self.approved, approved_policy=self.approved_policy,
                  original=self.tables() == (CPU, GPU) if not self.active else False)
@@ -499,11 +541,13 @@ def automatic_sample(c):
 
 
 def park(c, control):
-    check(control and c.active == 'apply' and c.changed and
-          (c.profile.direct or c.profile.name in c.trials.passed),
-          'Only an applied built-in profile can resume.')
+    check(control and c.active == 'apply' and c.changed, 'No applied session to resume.')
+    custom = (c.profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED)
+              and profiles.custom_key(c.seq, c.profile.policy) in c.custom_trials)
+    check(c.profile.direct or c.trials.matches(c.profile.name, c.turbo_requested) or custom,
+          'Only eligible applied profiles can resume.')
+    # Exact custom approvals survive only on this same authorized pipe.
     c.restore()
-    c.approved = c.approved_policy = None
     return dict(automatic_sample(c), parked=True)
 
 
@@ -564,6 +608,7 @@ def serve(c, control):
                         check(not c.pending, 'Resolve the interrupted session before hiding.')
                         control = False
                         c.approved = c.approved_policy = None
+                        c.custom_trials.clear()
                         c.notice = ''
                         result = c.tick()
                         result['monitor_ready'] = True

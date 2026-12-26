@@ -4,7 +4,7 @@ from gi.repository import Gtk, Adw, GLib, Pango
 
 from plots import draw_series, sample_index, sample_tip
 from version import VERSION
-from session_power import Rules, TARGETS
+from session_power import CUSTOM, LAST, Rules, TARGETS
 
 CSS = b"""
 .gl-body {padding: 14px 22px 18px;}
@@ -351,21 +351,38 @@ class Dashboard:
         rules = app.events.rules
         self.resume = Gtk.CheckButton(label='Resume the applied profile after sleep', active=rules.resume)
         self.switch = Gtk.CheckButton(label='Switch profiles when the power source changes', active=rules.switch)
-        self.ac = Gtk.DropDown.new_from_strings(TARGETS)
-        self.battery = Gtk.DropDown.new_from_strings(TARGETS)
-        self.ac.set_selected(TARGETS.index(rules.ac))
-        self.battery.set_selected(TARGETS.index(rules.battery))
-        self.targets = add(box(False, 12), label('AC power'), self.ac, label('Battery'), self.battery)
-        self.targets.set_sensitive(rules.switch)
+        self.follow = Gtk.CheckButton(label='Follow Ubuntu power mode changes', active=rules.desktop)
+        self.flags = {'resume': self.resume, 'switch': self.switch, 'desktop': self.follow}
+        self.menus = {key: Gtk.DropDown() for key in ('startup', 'ac', 'battery', 'saver', 'normal', 'fast')}
+        self.ac, self.battery = self.menus['ac'], self.menus['battery']
+
+        def row(title, key):
+            return add(box(False, 10), label(title, expand=True), self.menus[key])
+
+        self.startup = add(box(True, 8, ('card', 'gl-card')), row('Preview at startup', 'startup'),
+                           note('The app starts disconnected. Opening a profile leaves cooling and Turbo unchanged.'))
+        self.limits = add(box(True, 8, ('card', 'gl-card')),
+            note('Disable Intel Turbo Boost for all apps while these profiles run. A new choice requires a matching trial.'))
+        toggles = box(False, 18)
+        for key, name in (('limit_balanced', 'Balanced'), ('limit_steady', 'Steady'),
+                          ('limit_performance', 'Performance')):
+            self.flags[key] = Gtk.CheckButton(label=name, active=getattr(rules, key))
+            toggles.append(self.flags[key])
+        add(self.limits, toggles, note('Quiet uses the option above. Set Turbo for each custom curve in Fan control.'))
+        self.targets = add(box(True, 6), row('AC power', 'ac'), row('Battery', 'battery'))
+        self.modes = add(box(True, 6), row('Power Saver', 'saver'), row('Balanced', 'normal'),
+                         row('Performance', 'fast'))
         self.power_hint = note('')
-        self.automation = add(box(True, 8, ('card', 'gl-card')), self.resume,
-            note('Restore Automatic before sleep. Keep the authorized session open and check cooling before resuming.'),
-            Gtk.Separator(), self.switch, self.targets,
-            note('Applies only to a running built-in profile. Test each target first except Quiet, which uses the preferences above.'),
+        self.automation = add(box(True, 10, ('card', 'gl-card')), self.resume,
+            note('Restore Automatic before sleep. Keep the authorized session open and verify cooling before resuming.'),
+            Gtk.Separator(), self.switch, self.targets, Gtk.Separator(), self.follow, self.modes,
+            note('Manual choices last until a stable change. If both change together, a mapped Ubuntu mode takes priority.'),
+            note('Only applied profiles switch. Test saved custom curves in this control session before using them here.'),
             self.power_hint)
-        for widget in (self.resume, self.switch):
+        self.refresh_targets()
+        for widget in self.flags.values():
             widget.connect('toggled', self.change_rules)
-        for widget in (self.ac, self.battery):
+        for widget in self.menus.values():
             widget.connect('notify::selected', self.change_rules)
         desktop = box(True, 10, ('card','gl-card'))
         if app.demo:
@@ -381,30 +398,46 @@ class Dashboard:
                        label('sudo gl63-fans-restore', 'monospace'))
         recovery.get_last_child().set_selectable(True)
         self.preferences = add(box(True, 12), label('Quiet preferences', 'heading'), quiet,
+                               label('Disable Turbo Boost', 'heading'), self.limits,
                                label('Power and sleep', 'heading'), self.automation,
+                               label('Startup profile', 'heading'), self.startup,
                                label('Desktop', 'heading'), desktop, label('Recovery', 'heading'), recovery)
         return Adw.Clamp(maximum_size=860, tightening_threshold=720, child=self.preferences)
+
+    def refresh_targets(self):
+        rules = self.app.events.rules
+        saved = tuple(CUSTOM + name for name in sorted(self.app.events.saved(), key=str.casefold))
+        self.choices = {}
+        self.syncing = True
+        try:
+            for key, widget in self.flags.items():
+                widget.set_active(getattr(rules, key))
+            for key, widget in self.menus.items():
+                choices = ((LAST,) + TARGETS[1:] if key == 'startup' else TARGETS) + saved
+                self.choices[key] = choices
+                widget.set_model(Gtk.StringList.new(choices))
+                wanted = getattr(rules, key)
+                widget.set_selected(choices.index(wanted) if wanted in choices else 0)
+        finally:
+            self.syncing = False
+        self.targets.set_sensitive(rules.switch)
+        self.modes.set_sensitive(rules.desktop)
 
     def change_rules(self, *_):
         if self.syncing or self.app.demo or not self.app.editable():
             return
         try:
-            rules = Rules(self.resume.get_active(), self.switch.get_active(),
-                          TARGETS[self.ac.get_selected()], TARGETS[self.battery.get_selected()])
+            values = {key: w.get_active() for key, w in self.flags.items()}
+            values.update({key: self.choices[key][w.get_selected()] for key, w in self.menus.items()})
+            rules = Rules(**values)
             self.app.events.save(rules)
-            self.power_hint.set_text('')
         except (OSError, ValueError, IndexError):
-            rules = self.app.events.rules
-            self.syncing = True
-            try:
-                self.resume.set_active(rules.resume)
-                self.switch.set_active(rules.switch)
-                self.ac.set_selected(TARGETS.index(rules.ac))
-                self.battery.set_selected(TARGETS.index(rules.battery))
-            finally:
-                self.syncing = False
-            self.power_hint.set_text('Could not save power preferences. Previous choices kept.')
+            self.refresh_targets()
+            self.app.info('Power preferences unchanged', 'Could not save your choices. Check the settings folder.')
+            return
         self.targets.set_sensitive(rules.switch)
+        self.modes.set_sensitive(rules.desktop)
+        self.app.refresh()
 
     def change_option(self, widget, original):
         if not self.syncing and self.app.editable():
@@ -478,7 +511,8 @@ class Dashboard:
         active = app.active_profile()
         mode = sample.get('active')
         self.quiet_hint.set_visible(bool(mode))
-        self.automation.set_sensitive(not app.demo and app.editable() and not app.drag)
+        for group in (self.automation, self.limits, self.startup):
+            group.set_sensitive(not app.demo and app.editable() and not app.drag)
         if app.demo:
             self.power_hint.set_text('Power and sleep actions are unavailable in the demo.')
         if sample.get('pending'):

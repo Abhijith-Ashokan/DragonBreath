@@ -52,7 +52,7 @@ class Profiles(unittest.TestCase):
     def test_trial_separate_from_quiet_and_immutable(self):
         self.c.approved, self.c.approved_policy = (core.QUIET_CPU, core.GPU), 'quiet'
         for change in (dict(op='apply'), dict(cpu=core.CPU), dict(preset=None),
-                       dict(policy='fixed'), dict(policy='quiet'), dict(disable_turbo=True),
+                       dict(policy='fixed'), dict(policy='quiet'), dict(disable_turbo=1),
                        dict(preset='Performance'), dict(gpu=(53,)+core.GPU[1:])):
             with self.assertRaises(ValueError):
                 self.c.request(dict(self.balanced, **change), True)

@@ -1,6 +1,6 @@
 """Recovery journal and rollback. Clear the record only after verification."""
 from .hardware import AUTO, ADV, BOOST, MODE
-from .profiles import CAL_STEPS, CPU, GPU, calibration_curve, check, curves, quiet_record
+from .profiles import CAL_STEPS, CPU, GPU, FIXED_PRESETS, calibration_curve, check, curves, quiet_record
 
 
 def save_profile(io, turbo_boot, **record):
@@ -14,7 +14,12 @@ def restore_turbo(turbo, data):
     if 'restore_turbo_boot' not in data:
         return
     boot = data['restore_turbo_boot']
-    check(data.get('kind') in ('test', 'apply') and data.get('policy') in ('quiet', 'quiet-stop', 'custom-no-turbo')
+    policy, preset = data.get('policy'), data.get('preset')
+    eligible = ((policy in ('quiet', 'quiet-stop', 'custom-no-turbo') and preset is None)
+                or (policy == 'balanced' and preset == 'Balanced')
+                or (policy == 'fixed' and type(preset) is str and preset in FIXED_PRESETS
+                    and (tuple(data['cpu']), tuple(data['gpu'])) == FIXED_PRESETS[preset]))
+    check(data.get('kind') in ('test', 'apply') and eligible
           and type(boot) is str and boot and turbo is not None,
           'Invalid or unsupported Turbo recovery record.')
     if boot == turbo.boot_id():

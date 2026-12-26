@@ -76,6 +76,11 @@ class LayoutCheck(Capture):
         assert view.ac.get_selected_item().get_string() == 'Balanced'
         assert view.battery.get_selected_item().get_string() == 'Quiet'
         assert view.targets.get_width() <= view.preferences.get_width()
+        assert not view.follow.get_active() and not view.modes.get_sensitive()
+        assert view.menus['startup'].get_selected_item().get_string() == 'Last selection'
+        assert view.menus['saver'].get_selected_item().get_string() == 'Quiet'
+        assert view.menus['fast'].get_selected_item().get_string() == 'Performance'
+        assert not any(view.flags['limit_'+name].get_active() for name in ('balanced','steady','performance'))
         view.toggle_size()
         yield
         print('Compact dimensions', self.win.get_width(), self.win.get_height(), flush=True)

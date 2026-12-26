@@ -6,10 +6,20 @@ import time
 from gi.repository import GLib
 
 import controller as core
+from diagnostics import POWER_PROFILES
 from preferences import atomic_text
 
-TARGETS = ('Keep current', *core.profiles.BUILTINS)
+KEEP = 'Keep current'
+LAST = 'Last selection'
+CUSTOM = 'Custom · '
+TARGETS = (KEEP, *core.profiles.BUILTINS)
 SOURCES = ('AC', 'Battery')
+MODES = ('saver', 'normal', 'fast')
+
+
+def valid_target(key):
+    return isinstance(key, str) and (key in TARGETS or (
+        key.startswith(CUSTOM) and 1 <= len(key[len(CUSTOM):]) <= 32 and key.isprintable()))
 
 
 @dataclass(frozen=True)
@@ -18,59 +28,98 @@ class Rules:
     switch: bool = False
     ac: str = 'Balanced'
     battery: str = 'Quiet'
+    desktop: bool = False
+    saver: str = 'Quiet'
+    normal: str = 'Balanced'
+    fast: str = 'Performance'
+    startup: str = LAST
+    limit_balanced: bool = False
+    limit_steady: bool = False
+    limit_performance: bool = False
 
     def __post_init__(self):
-        if (type(self.resume) is not bool or type(self.switch) is not bool or
-                self.ac not in TARGETS or self.battery not in TARGETS):
+        if (any(type(flag) is not bool for flag in (self.resume, self.switch, self.desktop,
+                self.limit_balanced, self.limit_steady, self.limit_performance))
+                or not all(valid_target(k) for k in (self.ac, self.battery, self.saver, self.normal, self.fast))
+                or (self.startup != LAST and (self.startup == KEEP or not valid_target(self.startup)))):
             raise ValueError('Invalid power preferences.')
 
     @classmethod
     def load(cls, path):
         try:
             with path.open(encoding='utf-8') as stream:
-                data = json.loads(stream.read(1025))
-                if stream.read(1) or set(data) != set(cls.__annotations__):
+                data = json.loads(stream.read(4097))
+                if (stream.read(1) or not isinstance(data, dict) or
+                        set(data) not in ({'resume','switch','ac','battery'}, set(cls.__annotations__))):
                     return cls()
                 return cls(**data)
         except (OSError, ValueError, TypeError, RecursionError):
             return cls()
 
-    def target(self, source, current):
-        if not self.switch or source not in SOURCES:
-            return current
-        target = self.ac if source == 'AC' else self.battery
-        return current if target == TARGETS[0] else target
+    def limited(self, name):
+        return {'Balanced': self.limit_balanced, 'Steady': self.limit_steady,
+                'Performance': self.limit_performance}.get(name, False)
+
+    def inputs(self, source, mode):
+        return (source if self.switch and source in SOURCES else None,
+                mode if self.desktop and mode in POWER_PROFILES else None)
+
+    def target(self, before, after):
+        # One settled change produces at most one handoff. A desktop change
+        # wins if explicitly mapped. Unknown -> known is only a baseline.
+        source, mode = after
+        if mode and before[1] and before[1] != mode:
+            choice = getattr(self, MODES[POWER_PROFILES.index(mode)])
+            if choice != KEEP:
+                return choice
+        if source and before[0] and before[0] != source:
+            return self.ac if source == 'AC' else self.battery
+        return KEEP
 
 
 class SourceChange:
-    """A first reading establishes a baseline. Consume each stable edge once."""
+    """Debounce the enabled signals together to avoid two rapid switches."""
     def __init__(self):
-        self.stable = self.candidate = None
+        self.baseline = self.candidate = None
 
-    def observe(self, source, now):
-        if source not in SOURCES:
-            self.stable = self.candidate = None
-        elif self.stable is None or self.stable == source:
-            self.stable, self.candidate = source, None
-        elif self.candidate != source:
-            self.candidate, self.since = source, now
+    @property
+    def stable(self):
+        return self.baseline[0] if self.baseline else None
+
+    def observe(self, source, now, mode=None):
+        value = (source if source in SOURCES else None, mode if mode in POWER_PROFILES else None)
+        if self.baseline is None:
+            self.baseline = value
+        # A lost service must not produce an artificial edge on reconnect.
+        self.baseline = tuple(old if old and new else new for old, new in zip(self.baseline, value))
+        if self.baseline == value:
+            self.candidate = None
+        elif self.candidate != value:
+            self.candidate, self.since = value, now
         elif now - self.since >= 3:
-            self.stable, self.candidate = source, None
+            self.baseline, self.candidate = value, None
             return True
         return False
 
 
 @dataclass
 class Resume:
-    profile: str
-    source: str | None
+    profile: str | tuple
+    before: tuple
     stage: str = 'parking'
-    after: str | None = None
+    after: tuple | None = None
     retries: int = 0
 
 
-def eligible(name, sample):
-    return name in core.profiles.BUILTINS and (name == 'Quiet' or name in sample.get('validated', ()))
+def eligible(target, sample, rules):
+    if isinstance(target, tuple):
+        _, pair, limited = target
+        policy = 'custom-no-turbo' if limited else 'fixed'
+        if 'custom_trials' in sample:
+            return core.profiles.custom_key(pair, policy) in sample['custom_trials']
+        return sample.get('approved') == pair and sample.get('approved_policy') == policy
+    return target == 'Quiet' or (target in core.profiles.BUILTINS and target in sample.get('validated', ())
+        and rules.limited(target) == (target in sample.get('limited_presets', ())))
 
 
 class SessionPower:
@@ -90,17 +139,53 @@ class SessionPower:
         self.rules = rules
         self.reset()
 
-    def source(self):
+    def saved(self):
+        try:
+            return self.app.prefs.profiles()
+        except (OSError, ValueError, RecursionError):
+            return {}
+
+    def resolve(self, key):
+        if key in core.profiles.BUILTINS:
+            return key
+        if key and key.startswith(CUSTOM):
+            name = key[len(CUSTOM):]
+            entry = self.saved().get(name)
+            if entry:
+                return (name, *entry)
+        return None
+
+    def current(self):
+        a = self.app
+        current = a.active_profile()
+        if current == 'Custom':
+            if not a.saved_profile:
+                return None
+            target = self.resolve(CUSTOM + a.saved_profile[0])
+            return target if target == (a.saved_profile[0], a.values, a.custom_limit) else None
+        return current
+
+    def valid(self, target, sample):
+        if isinstance(target, tuple) and self.resolve(CUSTOM + target[0]) != target:
+            return False
+        return eligible(target, sample, self.rules)
+
+    def snapshot(self):
         power = self.app.power
-        return power.snapshot().get('power_source') if power else None
+        snap = power.snapshot() if power else {}
+        return snap.get('power_source'), snap.get('power_profile')
+
+    def inputs(self):
+        return self.rules.inputs(*self.snapshot())
 
     def prepare(self):
         a = self.app
-        current = a.active_profile()
-        if (not self.rules.resume or a.demo or not a.can_switch() or a.guard.fd is None
-                or not eligible(current, a.sample)):
+        if not self.rules.resume or a.demo or not a.can_switch() or a.guard.fd is None:
             return False
-        self.plan = Resume(current, self.source())
+        current = self.current()
+        if not self.valid(current, a.sample):
+            return False
+        self.plan = Resume(current, self.snapshot())
         a.win.set_sensitive(False)
         a.command('park')
         return True
@@ -127,25 +212,26 @@ class SessionPower:
             a.disconnect('Sleep safeguard unavailable. Profile left off.')
             return
         plan.stage = 'settling'
-        plan.after = self.source()
+        plan.after = self.inputs()
         GLib.timeout_add(3000, self.check_wake, plan)
+
+    def complete(self, inputs):
+        return (not self.rules.switch or inputs[0]) and (not self.rules.desktop or inputs[1])
 
     def check_wake(self, plan):
         a = self.app
         if plan is self.plan and plan.stage == 'settling':
-            # UPower may publish a charger change after logind reports wake.
-            if self.rules.switch and plan.retries < 2:
-                source = self.source()
-                if source not in SOURCES or source != plan.after:
-                    plan.after = source
-                    plan.retries += 1
-                    return True
+            latest = self.inputs()
+            if plan.retries < 2 and (not self.complete(latest) or latest != plan.after):
+                plan.after = latest
+                plan.retries += 1
+                return True
             plan.stage = 'checking'
             a.last = time.monotonic()
             a.command('wake')
         return False
 
-    def awake(self, sample, source):
+    def awake(self, sample, source, mode=None):
         a = self.app
         plan = self.plan
         if not plan or plan.stage != 'checking' or not sample.get('awake'):
@@ -153,48 +239,53 @@ class SessionPower:
             return
         self.reset()
         a.win.set_sensitive(True)
-        target = plan.profile
-        if self.rules.switch and source != plan.source:
-            target = self.rules.target(source, target)
+        inputs = self.rules.inputs(source, mode)
+        key = self.rules.target(self.rules.inputs(*plan.before), inputs)
+        target = plan.profile if key == KEEP else self.resolve(key)
         if (a.ready_to_start() and a.control and a.guard.fd is not None
-                and eligible(target, sample) and
-                (not self.rules.switch or (source in SOURCES and source == plan.after))):
+                and self.valid(target, sample) and self.complete(inputs) and inputs == plan.after):
             a.start_target(target, 'apply')
         else:
             self.note = 'Resume skipped. Check power, readings and profile eligibility.'
             a.end_control('sleep')
             a.win.present()
 
-    def observe(self, source, reply):
+    def observe(self, source, reply, mode=None):
         a = self.app
-        if (a.demo or not self.rules.switch or self.plan or
-                (a.sample or {}).get('active') != 'apply' or reply == 'apply'):
+        if (a.demo or not (self.rules.switch or self.rules.desktop) or self.plan or
+                (a.sample or {}).get('active') != 'apply'):
             self.edge = SourceChange()
-            if reply == 'apply':
-                self.note = ''
-                self.edge.observe(source, time.monotonic())
             return
-        if not self.edge.observe(source, time.monotonic()):
+        if reply == 'apply':
+            self.edge = SourceChange()
+            self.note = ''
+        inputs = self.rules.inputs(source, mode)
+        before = self.edge.baseline
+        if not self.edge.observe(inputs[0], time.monotonic(), inputs[1]):
             return
         self.note = ''
-        current = a.active_profile()
-        target = self.rules.target(source, current)
-        if target == current or not eligible(current, a.sample):
+        key = self.rules.target(before, inputs)
+        if key == KEEP:
             return
-        if not eligible(target, a.sample):
-            self.note = f'{source} switch skipped. Test {target} before use.'
+        current = self.current()
+        target = self.resolve(key)
+        if target == current or not self.valid(current, a.sample):
+            return
+        if not self.valid(target, a.sample):
+            self.note = f'Power switch skipped. Check and test {key} before use.'
             return
         if not a.can_switch() or a.tray_prompt or a.preview or a.drag or a.guard.fd is None:
-            self.note = f'{source} switch skipped. Kept {current}.'
+            self.note = 'Power switch skipped. Kept the current profile.'
             return
-        self.switch_source = source
+        self.switch_source = inputs
         a.begin_switch(target, 'apply')
 
-    def confirm_switch(self, source, target):
+    def confirm_switch(self, source, target, mode=None):
         expected, self.switch_source = self.switch_source, None
         if not expected:
             return True
-        if expected == source and eligible(target, self.app.sample) and self.app.ready_to_start():
+        if (expected == self.rules.inputs(source, mode) and self.valid(target, self.app.sample)
+                and self.app.ready_to_start() and self.app.guard.fd is not None):
             return True
         self.note = 'Switch cancelled. Check power and readings before applying again.'
         self.app.win.present()

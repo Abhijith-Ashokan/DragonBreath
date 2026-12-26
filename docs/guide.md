@@ -39,7 +39,7 @@ Calibration clears session-only approval. Validated built-in results remain avai
 
 ## Balanced and custom profiles
 
-Balanced is an initial baseline for the GL63 8RC. It uses continuous Quiet’s 40% startup check, 31% low-speed request, higher firmware steps and cooldown timers. It never requests a fan stop and never changes Turbo Boost. If Turbo was already off it stays off. Switching away from Quiet or a custom limit first restores any Turbo change owned by DragonBreath.
+Balanced is an initial baseline for the GL63 8RC. It uses continuous Quiet’s 40% startup check, 31% low-speed request, higher firmware steps and cooldown timers. It never requests a fan stop and leaves Turbo Boost unchanged by default. If Turbo was already off it stays off. Switching away from Quiet or a custom limit first restores any Turbo change owned by DragonBreath.
 
 1. Choose **Balanced → Test 90 s** at idle. Keep the laptop awake and watch for steady rotation. Stop if the fan stalls or pulses. Verify the return to Automatic. A failed, cancelled or interrupted test requires another trial.
 2. Apply Balanced separately. Check the Turbo indicator against your starting setting. Compare ten minutes of ordinary browsing, coding or CAD against the same workload in Quiet with the same power source and desktop power profile. Export each run from History. Compare fan starts, time above 2,200 RPM, temperatures and responsiveness. The idle test cannot establish sustained cooling performance.
@@ -60,7 +60,7 @@ On first use, **Quiet** starts with [Allow fan stop](#allow-fan-stop) checked. T
 
 **Disable Turbo Boost** is checked by default on first use. It applies to Quiet with and without fan stop, including a Quiet trial or a confirmed switch from the tray. Simply selecting a preset, connecting, monitoring or starting at login leaves CPU settings alone. The demo simulates the switch in memory.
 
-The setting affects every application. It can reduce short power spikes during browsing and slow CPU-intensive work. To keep normal boost behaviour, uncheck the box before applying Quiet. The app remembers this option. Balanced, Steady, Performance, custom curves without a Turbo limit, calibration and Cooler Boost leave the CPU setting alone. The Ubuntu power profile stays under desktop control.
+The setting affects every application. It can reduce short power spikes during browsing and slow CPU-intensive work. To keep normal boost behaviour, uncheck the box before applying Quiet. The app remembers this option. Choose **Settings → Disable Turbo Boost** to set a separate limit for Balanced, Steady and Performance. Each defaults to preserving the system setting. The corresponding trial must match the selected limit. Older preset results apply only to the original setting. Retesting replaces the previous result. Automatic, calibration, Cooler Boost and custom curves without a Turbo limit leave the CPU setting alone. The Ubuntu power profile stays under desktop control.
 
 The helper reads [Linux intel_pstate](https://docs.kernel.org/admin-guide/pm/intel_pstate.html) at `/sys/devices/system/cpu/intel_pstate/no_turbo`. If it reads 0, the helper records the boot ID before writing 1, then verifies the result. A starting value of 1 needs no write. If the switch cannot be read or changed, check the message and verify restoration. You can uncheck **Disable Turbo Boost** and apply Quiet again once Automatic is restored.
 
@@ -175,17 +175,25 @@ This uses the desktop shortcut mechanism. DragonBreath does not grab keyboard in
 
 ## Power and sleep
 
-Use **Restore original** before editing these options in **Settings**. Both are off by default. Launching the app, logging in, opening the lid without an active run or plugging in while monitoring never starts a profile. No system service is installed.
+Use **Restore original** before editing these options in **Settings**. Power switching, desktop following and wake resume are off by default. Launching the app, logging in, opening the lid without an active run or plugging in while monitoring never starts a profile. No system service is installed.
 
-**Resume the applied profile after sleep** keeps the existing authorized helper open. Only an applied Quiet or a validated Balanced, Steady or Performance profile is eligible. A trial, calibration, custom curve or Cooler Boost ends without automatic restart. Before sleep, the helper restores and verifies Automatic cooling and restores any Turbo change it owns. The run ends with the reason **Sleep**. The app releases its delay once restoration is confirmed.
+**Resume the applied profile after sleep** keeps the existing authorized helper open. Eligible profiles include Quiet, validated presets and saved custom curves tested in this session. A trial, calibration, unsaved curve or Cooler Boost ends without automatic restart. Before sleep, the helper restores and verifies Automatic cooling and restores any Turbo change it owns. The run ends with the reason **Sleep**. The app releases its delay once restoration is confirmed.
 
 While parked, the helper accepts only a wake request and times out after 30 seconds of awake time. The ordinary four-second input timeout and five-second gap check still apply while controlling fans. Wake requires an actual suspend gap, a fresh delay inhibitor and a settling period of at least three seconds. The helper rechecks hardware identity, firmware, the write gate, recovery state, original tables, Automatic mode, Cooler Boost, temperatures and both fan readings. A successful application starts a new run with fresh timers. If checks fail, inspect the status and verify Automatic before retrying. Use **Restore original** before sleeping to prevent resume for that session.
 
-**Switch profiles when the power source changes** follows UPower while an eligible built-in is applied. A change must persist for three seconds. The initial reading and the first reading after missing data establish a baseline. Each source can use **Keep current** or a built-in. A switch first verifies restoration, then rechecks the source and applies the target. An unvalidated target never starts a trial. Quiet uses the saved fan-stop and Turbo choices, including the system-wide effect of disabling Turbo. Ubuntu power profiles are read only.
+**Switch profiles when the power source changes** follows UPower while an eligible profile is applied. A change must persist for three seconds. The initial reading and the first reading after missing data establish a baseline. Each source can use **Keep current**, a built-in or a saved custom profile. A switch first verifies restoration, then rechecks the source and applies the target. An unvalidated target never starts a trial. Quiet uses the saved fan-stop and Turbo choices, including the system-wide effect of disabling Turbo. Ubuntu power profiles are read only.
 
-With both options enabled, a stable charger change during sleep selects the new source’s target on wake. Missing or unstable power data or an ineligible target can prevent reapplication. These features have simulator coverage. Physical sleep and charger transitions still need verification on the GL63 8RC.
+**Follow Ubuntu power mode changes** maps Power Saver, Balanced and Performance to Quiet, Balanced and Performance by default. These mappings are independent of the charger choices. DragonBreath watches the desktop setting in one direction. It never writes to the power profile service.
+
+A manual application sets a new baseline. A preview or an open switch prompt prevents an automatic handoff. The next stable change can switch profiles. If charger and desktop signals change together, a mapped desktop mode wins. Selecting **Keep current** for that desktop mode lets a simultaneous charger rule decide. The app checks both enabled inputs again after restoring Automatic. A switch never starts a trial. If the target lacks approval, the app leaves the current run active.
+
+For **saved custom profiles**, test each combination of curves and Turbo setting before enabling it in a run. The same helper remembers up to 40 exact combinations in memory. A new test revokes the matching result until it succeeds. Calibration, a control fault or ending control clears these approvals. A saved name alone cannot authorize a curve. Check each saved target again after restarting DragonBreath.
+
+On wake the same priority applies to changes during sleep. Missing or unstable readings for an enabled power rule, deleted curves or an ineligible target can prevent reapplication. These features have simulator coverage. Physical sleep and charger transitions still need verification on the GL63 8RC.
 
 ## Saved preferences and startup
+
+**Settings → Startup profile** selects a named preview or **Last selection**. A missing startup profile falls back to Quiet. Profiles never apply automatically at login. Start in tray remains independent of the preview and does not request administrator privileges.
 
 - **Power and sleep** choices live in `$XDG_CONFIG_HOME/dragonbreath/power.json`. Missing or invalid settings leave both options off. The file contains no authorization or trial results.
 - **☰ → About DragonBreath** shows the version of the running app.
@@ -223,7 +231,7 @@ Each sample records the desktop power state from v0.4.13 onward. In v0.4.14 the 
 
 **Run history** shows the latest available sample for each session. **Sensor history** and **Fan events** show the power context at the corresponding sample. To check changes, record a run, note the time of a charger or desktop profile change and compare the rows before and after that time. Use `elapsed_ms` to measure durations. A profile can stay the same when you plug in or unplug.
 
-The GUI reads cached system D-Bus properties and supports the older `net.hadess.PowerProfiles` interface. Changes can appear a sample or more after a physical event. These readings describe what the desktop reported. They do not measure charging current, battery drain or CPU frequency limits. Missing or unsupported readings are blank in CSV, including during service startup, for older recordings and for desktop power and frequency in the simulator. The demo reports simulated Turbo permission. The app never fills previous samples from current settings. Only the opt-in source switch uses AC or battery status to select a fan profile. DragonBreath leaves the desktop power profile unchanged.
+The GUI reads cached system D-Bus properties and supports the older `net.hadess.PowerProfiles` interface. Changes can appear a sample or more after a physical event. These readings describe what the desktop reported. They do not measure charging current, battery drain or CPU frequency limits. Missing or unsupported readings are blank in CSV, including during service startup, for older recordings and for desktop power and frequency in the simulator. The demo reports simulated Turbo permission. The app never fills previous samples from current settings. The optional charger and desktop mappings can use these readings to select a fan profile. DragonBreath leaves the desktop power profile unchanged.
 
 ### Reading a fan event
 

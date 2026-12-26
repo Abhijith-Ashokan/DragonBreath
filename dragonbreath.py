@@ -25,7 +25,7 @@ from diagnostics import csv_snapshot, write_csv, checked, display
 from tray import Tray
 from run_stats import END_LABELS, IntelPackage, RunHistory
 from sleep_guard import SleepGuard
-from session_power import SessionPower
+from session_power import SessionPower, eligible, LAST
 from power_status import PowerStatus
 from version import VERSION
 
@@ -35,7 +35,7 @@ from dashboard import (CSS, Dashboard, add, box, button, chart_key, highlight, l
 PROFILES = core.profiles.editor_profiles()
 
 BALANCED_NOTICE = ('\n\nBalanced starts at 40%, checks rotation and keeps at least 31% CPU airflow. '
-                   'The GPU curve and system Turbo setting stay unchanged.')
+                   'The GPU curve stays unchanged.')
 CUSTOM_NOTICE = ('\n\nThis custom profile disables Intel Turbo Boost for all apps during the trial or run. '
                  'DragonBreath restores the previous setting when it ends.')
 
@@ -84,6 +84,10 @@ class DragonBreath(Adw.Application):
         self.settings_ok=True
         try:
             name,self.allow_stop,self.disable_turbo=self.prefs.choices()
+            startup=self.events.rules.startup
+            if startup!=LAST:
+                selected=self.events.resolve(startup)
+                name=selected[0] if isinstance(selected,tuple) else selected or 'Quiet'
             if name not in PROFILES:
                 entry=self.prefs.profiles().get(name)
                 if entry:
@@ -780,7 +784,7 @@ class DragonBreath(Adw.Application):
             self.present_window()
         process=self.proc
         run=self.runs.current
-        settings=(self.allow_stop,self.disable_turbo)
+        settings=(self.allow_stop,self.disable_turbo,self.events.rules)
         switching=self.can_switch()
         op=self.target_operation(target)
         name=target[0] if isinstance(target,tuple) else target
@@ -818,7 +822,10 @@ class DragonBreath(Adw.Application):
                 body+=CUSTOM_NOTICE
             elif target=='Balanced':
                 body+=BALANCED_NOTICE
-            if switching and (self.active_profile()=='Quiet' or self.custom_limit):
+            if isinstance(target,str) and target in PROFILES and target!='Quiet':
+                body+=self.preset_turbo_detail(target)
+            if switching and (self.active_profile()=='Quiet' or self.custom_limit
+                              or self.events.rules.limited(self.active_profile())):
                 body+=' Any previous Turbo change owned by DragonBreath is restored first.'
         token=self.tray_prompt=object()
         self.update_tray_quiet()
@@ -834,7 +841,7 @@ class DragonBreath(Adw.Application):
                 return
             if (self.proc is not process or self.runs.current is not run
                     or self.can_switch()!=switching or self.target_operation(target)!=op
-                    or settings!=(self.allow_stop,self.disable_turbo)
+                    or settings!=(self.allow_stop,self.disable_turbo,self.events.rules)
                     or (from_tray and target not in self.tray_choices())
                     or (not from_tray and not switching)):
                 self.message.set_text('Session changed. Check the current mode before trying again.')
@@ -944,6 +951,7 @@ class DragonBreath(Adw.Application):
             try:
                 key=name.get_text().strip()
                 self.prefs.save(key,self.values,self.custom_limit)
+                self.view.refresh_targets()
                 self.select_target((key,[row[:] for row in self.values],self.custom_limit))
             except (OSError,ValueError) as err:
                 status.set_text(str(err))
@@ -959,6 +967,7 @@ class DragonBreath(Adw.Application):
         def remove(key):
             try:
                 self.prefs.remove(key)
+                self.view.refresh_targets()
                 if self.chosen==key:
                     self.chosen='Quiet'
                     self.remember_choice()
@@ -1023,6 +1032,12 @@ class DragonBreath(Adw.Application):
             self.disable_turbo=widget.get_active()
             self.remember_choice()
             self.refresh()
+
+    def preset_turbo_detail(self,name):
+        if self.events.rules.limited(name):
+            return (f'\n\n{name} disables Intel Turbo Boost for all apps during the trial or run. '
+                    'Ending the profile restores the previous setting.')
+        return f'\n\n{name} leaves Intel Turbo Boost unchanged.'
 
     def turbo_detail(self):
         if self.demo:
@@ -1123,15 +1138,7 @@ class DragonBreath(Adw.Application):
             return 'apply'
         if not self.sample:
             return 'check'
-        policy='balanced' if target=='Balanced' else 'custom-no-turbo' if limited_target(target) else 'fixed'
-        if isinstance(target,tuple):
-            pair=target[1]
-        else:
-            if target in self.sample.get('validated',[]):
-                return 'apply'
-            pair=PROFILES[target]
-        return ('apply' if self.sample.get('approved')==pair and
-                self.sample.get('approved_policy')==policy else 'test')
+        return 'apply' if eligible(target,self.sample,self.events.rules) else 'test'
 
     def select_target(self,target):
         self.preview=None
@@ -1193,7 +1200,7 @@ class DragonBreath(Adw.Application):
             current=name==self.active_profile()
             profile_color(sub,name if current else None)
             sub.set_text('Active' if current else 'Firmware' if name=='Automatic' else
-                         'Validated' if name in s.get('validated',[]) else
+                         'Validated' if name!='Quiet' and eligible(name,s,self.events.rules) else
                          'Adaptive' if name in ('Quiet','Balanced') else 'Fixed curve')
         switching=bool(self.preview and active=='apply' and self.preview!=self.active_profile())
         self.switch_button.set_visible(switching)
@@ -1218,13 +1225,15 @@ class DragonBreath(Adw.Application):
         caption=self.profile_name() if preset in ('Custom','Stored') else preset
         if self.preview=='Automatic':
             caption='Automatic'
+        turbo_hint=(' · Turbo disabled during use.' if self.events.rules.limited(preset)
+                    else ' · System Turbo setting retained.')
         self.description.set_text(caption+'   ·   '+{
             'Quiet':('46–50 °C for 3 s · 31% running · Stop after cooling to 41 °C' if fan_stop else
                      '31% at idle after a 40% start · Higher speeds above 50 °C · GPU curve unchanged.'),
             'Stored':'Fixed factory curves. Select Quiet for adaptive timing.',
-            'Balanced':'40% start, then 31% at idle · Continuous CPU airflow · System Turbo setting retained.',
-            'Steady':'Keeps the CPU at 40% through the first step. GPU stays on its stored curve.',
-            'Performance':'CPU 42% and GPU 53% at idle · Both rise to 100% · System Turbo setting retained.',
+            'Balanced':'40% start, then 31% at idle · Continuous CPU airflow'+turbo_hint,
+            'Steady':'CPU 40% through the first step · Original GPU curve'+turbo_hint,
+            'Performance':'CPU 42% and GPU 53% at idle · Both rise to 100%'+turbo_hint,
             'Custom':'Edited speeds. The next steps rise automatically when needed.'}[preset])
         ok=bool(s and self.control and not self.waiting)
         ready=bool(ok and not active and not s['pending'] and s['original'] and
@@ -1239,8 +1248,8 @@ class DragonBreath(Adw.Application):
         trial_ready=ready and (not fan_stop or (s['cpu']<core.START_TEMP and s['gpu']<45))
         self.trial.set_sensitive(trial_ready)
         self.boost.set_sensitive(ready or switch_ready)
-        approved=s.get('approved')==self.values and s.get('approved_policy')==self.policy()
-        approved=approved or preset in s.get('validated',[])
+        actual=self.chosen if self.is_adaptive() else self.fixed_preset()
+        approved=eligible(actual or ('',self.values,self.custom_limit),s,self.events.rules)
         direct=self.policy() in ('quiet','quiet-stop')
         self.apply.set_sensitive(bool(ready and (direct or approved)))
         self.restore.set_sensitive(bool(ok and (active or s['pending'])))
@@ -1380,6 +1389,8 @@ class DragonBreath(Adw.Application):
             detail+=BALANCED_NOTICE
             if op=='test':
                 detail+=' Stay idle for the rotation test. Automatic returns when it ends.'
+        if op!='boost' and (self.fixed_preset() or self.policy()=='balanced'):
+            detail+=self.preset_turbo_detail(self.chosen)
         if op!='boost' and self.policy()=='custom-no-turbo':
             detail+=CUSTOM_NOTICE
         if op=='test' and (self.fixed_preset() or ('Balanced' if self.policy()=='balanced' else None)) in (self.sample or {}).get('validated',[]):
@@ -1512,6 +1523,8 @@ class DragonBreath(Adw.Application):
                 req['preset']='Balanced'
             if self.policy() in ('quiet','quiet-stop'):
                 req['disable_turbo']=self.disable_turbo
+            elif 'preset' in req and self.events.rules.limited(req['preset']):
+                req['disable_turbo']=True
         try:
             self.proc.stdin.write(json.dumps(req).encode()+b'\n')
             self.requests.append(op)
@@ -1557,6 +1570,7 @@ class DragonBreath(Adw.Application):
         self.intel_label.set_text('' if package is None else f'Package {package} °C')
         power=self.power.snapshot() if self.power else {}
         source=power.get('power_source')
+        desktop_mode=power.get('power_profile')
         if self.view:
             self.view.telemetry(s, power)
         reason=s.get('end_reason')
@@ -1614,7 +1628,8 @@ class DragonBreath(Adw.Application):
         if reply in ('test','boost','calibrate','apply') or (reply=='restore' and not self.handoff):
             self.events.note=''
         resume_enabled=(s['active']=='apply' and self.events.rules.resume and
-                        self.active_profile() in PROFILES and self.guard.fd is not None)
+                        (self.active_profile() in PROFILES or self.saved_profile is not None)
+                        and self.guard.fd is not None)
         advice=('Stay nearby. Resume checks enabled.' if resume_enabled else
                 'Stay nearby and restore before sleep.')
         if s['active']=='calibrate':
@@ -1641,7 +1656,7 @@ class DragonBreath(Adw.Application):
         self.message.set_text(s.get('warning') or info)
         self.refresh()
         if reply=='wake':
-            self.events.awake(s,source)
+            self.events.awake(s,source,desktop_mode)
         elif finish=='exit' or self.force_exit:
             self.quit_app()
         elif finish=='hide':
@@ -1652,7 +1667,7 @@ class DragonBreath(Adw.Application):
             elapsed=core.clock()-started
             slept=elapsed-(time.monotonic()-awake)
             if (elapsed<90 and slept<0.5 and reply=='read' and p is authorized and self.control
-                    and settings==(self.allow_stop,self.disable_turbo)
+                    and settings==(self.allow_stop,self.disable_turbo,self.events.rules)
                     and target in self.tray_choices() and not s['active']):
                 if op=='check':
                     self.refresh()
@@ -1670,12 +1685,12 @@ class DragonBreath(Adw.Application):
             self.return_to_tray=False
             if s['active']!='apply' and not self.win.get_visible():
                 self.win.present()
-            self.events.observe(source,reply)
+            self.events.observe(source,reply,desktop_mode)
         elif self.handoff:
             if reply=='restore':
                 target,op=self.handoff
                 self.handoff=None
-                if self.events.confirm_switch(source,target) and s.get('restored_application'):
+                if self.events.confirm_switch(source,target,desktop_mode) and s.get('restored_application'):
                     self.start_target(target,op)
                 else:
                     self.return_to_tray=False
@@ -1688,7 +1703,7 @@ class DragonBreath(Adw.Application):
                 self.guard.release()
 
         elif not finish:
-            self.events.observe(source,reply)
+            self.events.observe(source,reply,desktop_mode)
 
     def poll(self):
         if self.events.plan and self.events.plan.stage in ('parked','settling'):

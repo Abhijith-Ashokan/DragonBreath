@@ -96,6 +96,11 @@ def calibration_curve(speed):
     return ((speed,)+CPU[1:], GPU)
 
 
+def custom_key(pair, policy):
+    """Compact, lossless key for the two validated curves and their Turbo choice."""
+    return bytes([int(policy == CUSTOM_LIMITED.policy), *pair[0], *pair[1]]).hex()
+
+
 def validate_pair(profile, cpu, gpu):
     if profile.direct or profile is BALANCED:
         check(quiet_record(cpu) == QUIET_CPU and curves(CPU, gpu)[1] == GPU,
