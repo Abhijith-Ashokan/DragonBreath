@@ -107,12 +107,18 @@ def main():
             choose('Quiet')
             wait(lambda: app.active_profile()=='Quiet')
             assert app.sample['turbo_enabled'] is False
+            app.minimize()
+            app.win.get_visible.return_value = False
+            app.win.present.reset_mock()
             app.prepare_sleep()
-            wait(lambda: not app.control)
-            assert app.sample['original'] and app.sample['mode'] == gui.core.AUTO
-            assert app.sample['turbo_enabled'] is True
-            assert not app.sample['active'] and app.sample['monitor_ready']
-            app.tray.update.assert_called_with(app.sample, 'Automatic')
+            wait(lambda: app.proc is None)
+            assert not app.control and process.wait(timeout=2) == 0
+            restored = app.tray.update.call_args_list[-2].args[0]
+            assert restored['original'] and restored['mode'] == gui.core.AUTO
+            assert restored['turbo_enabled'] is True
+            assert not restored['active'] and restored['monitor_ready']
+            app.tray.update.assert_called_with()
+            app.win.present.assert_not_called()
             assert app.runs.current is None
             runs = gui.RunHistory(state).completed
             assert [r.kind for r in runs] == ['apply','boost','apply','apply','test','apply','apply','test','apply']

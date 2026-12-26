@@ -390,19 +390,25 @@ class CloseTests(unittest.TestCase):
 
     def test_suspend_waits_for_monitor_then_releases_guard(self):
         a,s=self.applied()
+        a.command('read')
         a.prepare_sleep()
         self.assertEqual(a.leaving,'sleep')
         a.receive(a.proc,s)
         a.guard.release.assert_not_called()
         self.assertTrue(a.control)
         a.receive(a.proc,dict(s,active='',mode=gui.core.AUTO,original=True,monitor_ready=True))
-        a.guard.release.assert_called_once()
+        a.guard.release.assert_not_called()
         self.assertFalse(a.control)
         self.assertFalse(a.closing)
         self.assertEqual(a.policy(),'quiet-stop')
         self.assertFalse(a.sample['active'])
         self.assertEqual(a.runs.completed[0].profile,'Quiet · Fan stop')
-        a.proc.stdin.write.assert_called_once_with(b'{"op": "monitor"}\n')
+        a.proc.stdin.write.assert_called_with(b'{"op": "monitor"}\n')
+        a.proc.stdin.close.assert_called_once()
+        a.proc.returncode=0
+        a.ended(a.proc,'')
+        a.guard.release.assert_called_once()
+        self.assertIsNone(a.proc)
 
     def test_queued_read_does_not_unlock_during_start(self):
         a,s=self.applied()

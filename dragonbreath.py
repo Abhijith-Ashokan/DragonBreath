@@ -1496,8 +1496,16 @@ class DragonBreath(Adw.Application):
 
     def ended(self,p,msg):
         if p is self.proc:
-            # A read-only helper exits normally on the first read after a
-            # suspend gap. Never silence an error or interrupted control.
+            # For an applied session, use the verified monitor reply and the
+            # exit of this exact helper. A queued sample can arrive after wake.
+            if self.leaving=='sleep_exit' and p.returncode==0 and not msg:
+                quitting=self.force_exit
+                self.disconnect('Automatic verified before sleep. Connect to refresh readings.',
+                                reason='sleep')
+                if quitting:
+                    self.quit_app()
+                return
+            # Standalone read-only monitoring has no pre-sleep handshake.
             if (not self.control and not self.demo and not self.waiting and not self.leaving
                     and not self.events.plan and not self.handoff and not self.tray_auth
                     and p.returncode==0 and not msg and self.monitor_time is not None
@@ -1507,6 +1515,10 @@ class DragonBreath(Adw.Application):
                     self.disconnect('Monitoring ended during sleep. Connect to refresh readings.',
                                     reason='sleep')
                     return
+            if self.events.plan:
+                msg=msg or 'Resume interrupted. Reconnect to check cooling before applying a profile.'
+            elif self.leaving in ('sleep','sleep_exit'):
+                msg=msg or 'Sleep handoff interrupted. Reconnect to check cooling.'
             self.disconnect(msg or 'Session ended. Reconnect to check the controller.',
                             'controller_fault' if p.returncode==1 else 'interrupted')
 
@@ -1598,8 +1610,20 @@ class DragonBreath(Adw.Application):
                 return
             finish=self.leaving
             self.control=False
-            self.leaving=None
-            self.win.set_sensitive(True)
+            if finish=='sleep':
+                warning=s.get('warning') or core.temperature_fault(s) or core.heat_warning(s)
+                if (reply!='monitor' or s.get('active') or s.get('pending') or s.get('boost')
+                        or not s.get('original') or s.get('mode')!=core.AUTO or s.get('end_reason')
+                        or warning):
+                    self.disconnect(warning or 'Could not verify Automatic before sleep.', 'controller_fault')
+                    return
+                # Resume is not armed. End the now read-only session before
+                # releasing the sleep inhibitor. No reads or writes on wake.
+                self.leaving='sleep_exit'
+                p.stdin.close()
+            else:
+                self.leaving=None
+                self.win.set_sensitive(True)
         self.last=time.monotonic()
         self.monitor_time=core.clock() if not self.control else None
         old_active=(self.sample or {}).get('active')
@@ -1610,7 +1634,7 @@ class DragonBreath(Adw.Application):
         self.sample=s
         # A queued read can arrive after Apply has been sent but before its reply.
         self.waiting=any(op!='read' for op in self.requests)
-        if not s['active'] and not self.waiting and not self.handoff and not self.events.plan:
+        if not s['active'] and not self.waiting and not self.handoff and not self.events.plan and not self.leaving:
             self.guard.release()
         package=self.intel.read() if self.intel else None
         self.intel_label.set_text('' if package is None else f'Package {package} °C')
@@ -1769,7 +1793,7 @@ class DragonBreath(Adw.Application):
         if self.closing:
             return False
         if self.leaving:
-            if self.force_exit:
+            if self.force_exit and self.leaving!='sleep_exit':
                 self.leaving='exit'
             return True
         if self.events.plan:

@@ -200,9 +200,11 @@ class PowerEventsTests(unittest.TestCase):
         a = self.a
         self.hidden()
         a.message = MagicMock()
-        a.prepare_sleep()
-        a.receive(a.proc, dict(self.auto, monitor_ready=True, **extra))
-        self.assertFalse(a.control)
+        # A standalone monitoring session never receives a sleep signal.
+        a.receive(a.proc, self.auto)
+        a.control = False
+        a.receive(a.proc, dict(self.auto, **extra))
+        self.hidden()
         a.monitor_time -= gap
         a.proc.returncode = status
         a.ended(a.proc, '')
@@ -220,6 +222,80 @@ class PowerEventsTests(unittest.TestCase):
     def test_monitor_error_after_sleep_still_shows_window(self):
         self.end_monitor(3600, status=1)
         self.a.win.present.assert_called_once()
+
+    def stop_for_sleep(self):
+        a = self.a
+        self.hidden()
+        a.message = MagicMock()
+        a.prepare_sleep()
+        self.assertEqual(self.commands(), [{'op': 'monitor'}])
+        a.receive(a.proc, dict(self.auto, monitor_ready=True))
+        a.proc.stdin.close.assert_called_once()
+        return a.proc
+
+    def test_verified_sleep_exit_needs_no_timing_guess(self):
+        a = self.a
+        helper = self.stop_for_sleep()
+        a.poll()
+        self.assertEqual(self.commands(), [{'op': 'monitor'}])
+        self.assertFalse(a.tray_choices())
+        helper.returncode = 0
+        a.ended(helper, '')
+        self.assertIsNone(a.proc)
+        self.assertEqual(a.runs.completed[0].end_reason, 'sleep')
+        a.win.present.assert_not_called()
+        self.assertIn('Automatic verified', a.message.set_text.call_args.args[0])
+
+    def test_queued_read_cannot_reopen_after_verified_sleep(self):
+        a = self.a
+        helper = self.stop_for_sleep()
+        a.receive(helper, self.auto)
+        helper.returncode = 0
+        a.ended(helper, '')
+        a.receive(helper, self.quiet)
+        self.assertIsNone(a.proc)
+        self.assertIsNone(a.sample)
+        a.win.present.assert_not_called()
+
+    def test_unverified_sleep_exit_remains_visible(self):
+        a = self.a
+        self.hidden()
+        a.prepare_sleep()
+        a.proc.returncode = 0
+        a.ended(a.proc, '')
+        a.win.present.assert_called_once()
+        self.assertIsNone(a.proc)
+
+    def test_recovery_pending_cannot_be_a_clean_sleep(self):
+        a = self.a
+        self.hidden()
+        a.prepare_sleep()
+        a.receive(a.proc, dict(self.auto, monitor_ready=True, pending=True))
+        self.assertIsNone(a.proc)
+        a.win.present.assert_called_once()
+
+    def test_nonzero_exit_after_verified_sleep_stays_visible(self):
+        helper = self.stop_for_sleep()
+        helper.returncode = 1
+        self.a.ended(helper, '')
+        self.a.win.present.assert_called_once()
+
+    def test_helper_message_after_verified_sleep_stays_visible(self):
+        helper = self.stop_for_sleep()
+        helper.returncode = 0
+        self.a.ended(helper, 'Unexpected error')
+        self.a.win.present.assert_called_once()
+        self.assertIn('Unexpected error', self.a.message.set_text.call_args.args[0])
+
+    def test_parked_helper_exit_is_a_resume_failure(self):
+        a = self.a
+        self.hidden()
+        a.message = MagicMock()
+        self.park()
+        a.proc.returncode = 0
+        a.ended(a.proc, '')
+        a.win.present.assert_called_once()
+        self.assertIn('Resume interrupted', a.message.set_text.call_args.args[0])
 
     def test_hidden_resume_survives_temporary_tray_loss(self):
         a = self.a
