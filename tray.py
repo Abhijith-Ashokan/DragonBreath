@@ -120,6 +120,20 @@ class Tray:
         self.watch = Gio.bus_watch_name_on_connection(
             self.bus, WATCH, Gio.BusNameWatcherFlags.NONE, self.appear, self.disappear)
 
+    def check_screen_lock(self, done):
+        """Check only when the tray stays absent. Never start a desktop service."""
+        def reply(bus, result):
+            try:
+                locked = bus.call_finish(result).unpack()[0]
+            except GLib.Error:
+                # A desktop without this interface still needs a way back in.
+                locked = False
+            done(locked)
+
+        self.bus.call('org.gnome.ScreenSaver', '/org/gnome/ScreenSaver',
+                      'org.gnome.ScreenSaver', 'GetActive', None, GLib.VariantType.new('(b)'),
+                      Gio.DBusCallFlags.NO_AUTO_START, 1000, None, reply)
+
     def appear(self, bus, name, owner):
         self.generation += 1
         bus.call(owner, '/StatusNotifierWatcher', WATCH, 'RegisterStatusNotifierItem',

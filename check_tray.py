@@ -61,9 +61,30 @@ def run():
     wait(lambda:events[-1]=='quit')
     Gio.bus_unown_name(owner)
     wait(lambda:ready[-1] is False)
+    locks=[]
+    t.check_screen_lock(locks.append)
+    wait(lambda:locks)
+    assert locks==[False]  # No screen saver service on this private bus.
+    xml='<node><interface name="org.gnome.ScreenSaver"><method name="GetActive"><arg type="b" direction="out"/></method></interface></node>'
+    screen=Gio.DBusNodeInfo.new_for_xml(xml)
+    lock=bus.register_object('/org/gnome/ScreenSaver',screen.interfaces[0],
+                             lambda *args:args[-1].return_value(V('(b)',(True,))),None,None)
+    acquired=[]
+    saver=Gio.bus_own_name_on_connection(bus,'org.gnome.ScreenSaver',Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+                                         lambda *args:acquired.append(True),None)
+    wait(lambda:acquired)
+    t.check_screen_lock(locks.append)
+    wait(lambda:len(locks)==2)
+    assert locks[-1] is True
+    Gio.bus_unown_name(saver)
+    bus.unregister_object(lock)
+    owner=Gio.bus_own_name_on_connection(bus,WATCH,Gio.BusNameOwnerFlags.DO_NOT_QUEUE,None,None)
+    wait(lambda:ready[-1] is True)
+    assert events[-1]==PATH
+    Gio.bus_unown_name(owner)
     t.close()
     bus.unregister_object(reg)
-    print('Tray registration, menu, activation and loss of watcher passed')
+    print('Tray menu, activation, screen lock and watcher reconnection passed')
 
 if __name__=='__main__':
     run()

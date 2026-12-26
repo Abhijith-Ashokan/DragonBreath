@@ -97,7 +97,13 @@ class CloseTests(unittest.TestCase):
         a=self.a
         a.hidebtn=MagicMock()
         a.win.get_visible.return_value=False
-        a.tray_status(False)
+        with patch.object(gui.GLib,'timeout_add') as later:
+            a.tray_status(False)
+            a.tray_status(False)
+        later.assert_called_once_with(10000,a.check_tray_loss,a.tray_loss)
+        a.win.present.assert_not_called()
+        a.tray.check_screen_lock.side_effect=lambda done:done(False)
+        a.check_tray_loss(a.tray_loss)
         a.win.present.assert_called_once()
 
     def test_live_simulation(self):
@@ -541,8 +547,10 @@ class CloseTests(unittest.TestCase):
         a.tray_timeout()
         a.win.present.assert_not_called()
         a.tray.set_quiet.assert_called_with(False,True)
-        a.tray_status(False)
-        a.win.present.assert_called_once()
+        with patch.object(gui.GLib,'timeout_add'):
+            a.tray_status(False)
+        a.win.present.assert_not_called()
+        a.tray_status(True)
         self.assertIsNone(a.proc)
 
     def test_launcher_raises_hidden_instance_and_cancels_fallback(self):

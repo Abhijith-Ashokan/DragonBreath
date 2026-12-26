@@ -192,6 +192,107 @@ class PowerEventsTests(unittest.TestCase):
             _, callback, plan = later.call_args.args
             return lambda: callback(plan)
 
+    def hidden(self):
+        self.a.win.get_visible.return_value = False
+        self.a.win.present.reset_mock()
+
+    def end_monitor(self, gap, status=0, **extra):
+        a = self.a
+        self.hidden()
+        a.message = MagicMock()
+        a.prepare_sleep()
+        a.receive(a.proc, dict(self.auto, monitor_ready=True, **extra))
+        self.assertFalse(a.control)
+        a.monitor_time -= gap
+        a.proc.returncode = status
+        a.ended(a.proc, '')
+        self.assertIsNone(a.proc)
+
+    def test_normal_monitor_exit_after_sleep_stays_hidden(self):
+        self.end_monitor(3600)
+        self.a.win.present.assert_not_called()
+        self.assertIn('Monitoring ended during sleep', self.a.message.set_text.call_args.args[0])
+
+    def test_ordinary_monitor_exit_still_shows_window(self):
+        self.end_monitor(0)
+        self.a.win.present.assert_called_once()
+
+    def test_monitor_error_after_sleep_still_shows_window(self):
+        self.end_monitor(3600, status=1)
+        self.a.win.present.assert_called_once()
+
+    def test_hidden_resume_survives_temporary_tray_loss(self):
+        a = self.a
+        self.hidden()
+        self.park()
+        with patch('session_power.GLib.timeout_add'):
+            a.tray_status(False)
+            token = a.tray_loss
+        self.settle()()
+        a.receive(a.proc, dict(self.auto, awake=True))
+        a.receive(a.proc, self.quiet)
+        a.tray_status(True)
+        a.check_tray_loss(token)
+        a.tray.check_screen_lock.assert_not_called()
+        a.win.present.assert_not_called()
+        self.assertEqual(a.active_profile(), 'Quiet')
+
+    def test_locked_desktop_and_late_registration(self):
+        a = self.a
+        self.hidden()
+        with patch('session_power.GLib.timeout_add') as later:
+            a.tray_status(False)
+            old = a.tray_loss
+            a.check_tray_loss(old)
+            a.tray.check_screen_lock.call_args.args[0](True)
+            self.assertEqual(later.call_count, 2)
+            a.check_tray_loss(old)
+            late = a.tray.check_screen_lock.call_args.args[0]
+            a.tray_status(True)
+            a.tray_status(False)
+            late(False)
+            self.assertIsNot(old, a.tray_loss)
+            a.win.present.assert_not_called()
+            a.check_tray_loss(a.tray_loss)
+            a.tray.check_screen_lock.call_args.args[0](False)
+            a.win.present.assert_called_once()
+
+    def test_warning_during_tray_loss_is_immediate(self):
+        a = self.a
+        self.hidden()
+        with patch('session_power.GLib.timeout_add'):
+            a.tray_status(False)
+        a.receive(a.proc, dict(self.quiet, cpu=81, warning='High temperature'))
+        a.win.present.assert_called_once()
+
+    def test_manual_show_cancels_tray_fallback(self):
+        a = self.a
+        self.hidden()
+        with patch('session_power.GLib.timeout_add'):
+            a.tray_status(False)
+        token = a.tray_loss
+        a.present_window()
+        a.check_tray_loss(token)
+        a.win.present.assert_called_once()
+        a.tray.check_screen_lock.assert_not_called()
+
+    def test_successful_power_change_stays_in_tray(self):
+        a = self.a
+        self.hidden()
+        self.to_ac()
+        a.receive(a.proc, dict(self.auto, validated=['Balanced']))
+        a.receive(a.proc, dict(self.quiet, validated=['Balanced']))
+        self.assertEqual(a.active_profile(), 'Balanced')
+        a.win.present.assert_not_called()
+
+    def test_hidden_power_switch_failure_shows_window(self):
+        a = self.a
+        self.hidden()
+        self.to_ac()
+        a.receive(a.proc, dict(self.auto, restored_application=False, validated=['Balanced']))
+        a.win.present.assert_called_once()
+        self.assertEqual(self.commands(), [{'op': 'restore'}])
+
     def test_resume_and_new_run(self):
         self.park()
         a = self.a

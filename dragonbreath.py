@@ -70,6 +70,7 @@ class DragonBreath(Adw.Application):
         self.export_dialog=None
         self.tray=None
         self.tray_ready=False
+        self.tray_loss=None
         self.awaiting_tray=start_in_tray and not demo
         self.tray_prompt=None
         self.tray_auth=None
@@ -103,6 +104,7 @@ class DragonBreath(Adw.Application):
         pair=self.saved_profile[1] if self.saved_profile else PROFILES[name]
         self.values=[row[:] for row in pair]
         self.last=0
+        self.monitor_time=None
 
     def do_activate(self):
         if self.win:
@@ -322,6 +324,7 @@ class DragonBreath(Adw.Application):
                 self.tray_timeout()
 
     def present_window(self):
+        self.tray_loss=None
         self.awaiting_tray=False
         self.return_to_tray=False
         self.win.present()
@@ -714,14 +717,35 @@ class DragonBreath(Adw.Application):
         self.tray_ready=available
         self.hidebtn.set_visible(available)
         if available:
+            self.tray_loss=None
             self.awaiting_tray=False
         else:
             if self.return_to_tray:
                 self.handoff=None
             self.cancel_tray_request()
-            if not self.awaiting_tray and not self.closing and not self.win.get_visible():
-                self.present_window()
+            # GNOME can temporarily drop the watcher during lock or suspend.
+            # Invalidate actions immediately, but allow the tray to come back.
+            if (not self.awaiting_tray and not self.closing and not self.win.get_visible()
+                    and self.tray_loss is None):
+                self.tray_loss=object()
+                GLib.timeout_add(10000,self.check_tray_loss,self.tray_loss)
         self.update_tray_quiet()
+
+    def check_tray_loss(self,token):
+        def pending():
+            return (self.tray_loss is token and not self.tray_ready and not self.closing
+                    and not self.win.get_visible())
+
+        def checked(locked):
+            if pending():
+                if locked:
+                    GLib.timeout_add(10000,self.check_tray_loss,token)
+                else:
+                    self.present_window()
+
+        if pending():
+            self.tray.check_screen_lock(checked)
+        return GLib.SOURCE_REMOVE
 
     def cancel_tray_request(self):
         self.tray_prompt=None
@@ -1472,6 +1496,17 @@ class DragonBreath(Adw.Application):
 
     def ended(self,p,msg):
         if p is self.proc:
+            # A read-only helper exits normally on the first read after a
+            # suspend gap. Never silence an error or interrupted control.
+            if (not self.control and not self.demo and not self.waiting and not self.leaving
+                    and not self.events.plan and not self.handoff and not self.tray_auth
+                    and p.returncode==0 and not msg and self.monitor_time is not None
+                    and self.ready_to_start() and not self.sample.get('end_reason')):
+                elapsed=core.clock()-self.monitor_time
+                if elapsed>5 and elapsed-(time.monotonic()-self.last)>=0.2:
+                    self.disconnect('Monitoring ended during sleep. Connect to refresh readings.',
+                                    reason='sleep')
+                    return
             self.disconnect(msg or 'Session ended. Reconnect to check the controller.',
                             'controller_fault' if p.returncode==1 else 'interrupted')
 
@@ -1502,9 +1537,11 @@ class DragonBreath(Adw.Application):
         for ec in self.ec_labels:
             ec.set_text('')
         self.update_calibration({})
-        if not self.closing and not self.win.get_visible():
-            self.win.present()
-        self.message.set_text(msg+' If a change was interrupted, run sudo gl63-fans-restore.')
+        if reason!='sleep':
+            if not self.closing and not self.win.get_visible():
+                self.win.present()
+            msg+=' If a change was interrupted, run sudo gl63-fans-restore.'
+        self.message.set_text(msg)
         for i,(t,r,plot) in enumerate(self.metrics):
             t.set_text('— °C')
             r.set_text('— RPM')
@@ -1564,6 +1601,7 @@ class DragonBreath(Adw.Application):
             self.leaving=None
             self.win.set_sensitive(True)
         self.last=time.monotonic()
+        self.monitor_time=core.clock() if not self.control else None
         old_active=(self.sample or {}).get('active')
         old_floor=(self.sample or {}).get('quiet_floor')
         if old_active and s.get('active') != old_active:
@@ -1628,8 +1666,12 @@ class DragonBreath(Adw.Application):
             if run and run.kind=='test':
                 mode=run.profile+' · '+state
             self.tray.update(s,mode)
-            if (s.get('warning') or (old_active=='apply' and s['active']!='apply' and not finish)
-                    or s.get('pending')) and not self.win.get_visible():
+            # A confirmed return to Automatic is expected halfway through
+            # a power switch. Failed handoffs and warnings still need attention.
+            switching=(reply=='restore' and self.handoff and s.get('restored_application')
+                       and not s.get('end_reason') and self.ready_to_start())
+            unexpected=old_active=='apply' and s['active']!='apply' and not finish and not switching
+            if (s.get('warning') or unexpected or s.get('pending')) and not self.win.get_visible():
                 self.win.present()
         self.state.set_text(('Demo   /   ' if self.demo else '')+state)
         info=s['notice']
