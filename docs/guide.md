@@ -187,6 +187,10 @@ While parked, the helper accepts only a wake request and times out after 30 seco
 
 A manual application sets a new baseline. A preview or an open switch prompt prevents an automatic handoff. The next stable change can switch profiles. If charger and desktop signals change together, a mapped desktop mode wins. Selecting **Keep current** for that desktop mode lets a simultaneous charger rule decide. The app checks both enabled inputs again after restoring Automatic. A switch never starts a trial. If the target lacks approval, the app leaves the current run active.
 
+**When a switch has to wait**, the current profile keeps running. If the CPU is at least 70 °C or the GPU is at least 65 °C when a charger or desktop change settles, DragonBreath remembers the eligible target for this run. Both readings must stay below their limits for three continuous seconds before one switch attempt. Reaching either limit again restarts the cooldown. A change that settles while both chips are already cool needs no extra delay.
+
+A change or loss of a monitored power signal cancels the pending switch immediately. So do a manual profile preview or switch request, loss of eligibility, a fault, restoration or sleep. A later stable power change can start a new switch. Resume uses its own checks.
+
 For **saved custom profiles**, test each combination of curves and Turbo setting before enabling it in a run. The same helper remembers up to 40 exact combinations in memory. A new test revokes the matching result until it succeeds. Calibration, a control fault or ending control clears these approvals. A saved name alone cannot authorize a curve. Check each saved target again after restarting DragonBreath.
 
 On wake the same priority applies to changes during sleep. Missing or unstable readings for an enabled power rule, deleted curves or an ineligible target can prevent reapplication. These features have simulator coverage. Physical sleep and charger transitions still need verification on the GL63 8RC.

@@ -779,6 +779,7 @@ class DragonBreath(Adw.Application):
     def request_switch(self,target,from_tray=False):
         # Only the confirmation can authorize an exact action. Recheck the
         # helper, run and options again when the dialog returns.
+        self.events.cancel_deferred()
         hidden=from_tray and not self.win.get_visible()
         if from_tray:
             self.present_window()
@@ -1115,13 +1116,17 @@ class DragonBreath(Adw.Application):
                     and not s.get('boost') and not s.get('pending') and not s.get('warning')
                     and 10<=s['cpu']<70 and 10<=s['gpu']<65)
 
-    def can_switch(self):
+    def switch_session_ready(self):
         s=self.sample or {}
         return bool(self.proc and self.control and s.get('active')=='apply'
                     and not (self.waiting or self.leaving or self.closing or self.force_exit
-                             or self.handoff or s.get('warning') or s.get('pending'))
-                    and s.get('mode')==core.ADV and not s.get('boost')
-                    and 10<=s['cpu']<70 and 10<=s['gpu']<65)
+                             or self.handoff or s.get('pending') or s.get('end_reason'))
+                    and s.get('mode')==core.ADV and not s.get('boost'))
+
+    def can_switch(self):
+        s=self.sample or {}
+        return self.switch_session_ready() and not s.get('warning') and (
+            10<=s['cpu']<70 and 10<=s['gpu']<65)
 
     def fixed_preset(self):
         if (not self.saved_profile and not self.custom_limit and self.chosen in core.FIXED_PRESETS
@@ -1174,6 +1179,7 @@ class DragonBreath(Adw.Application):
 
     def preview_preset(self,name):
         """Keep an applied session's identity and options intact during preview."""
+        self.events.cancel_deferred()
         if self.editable() and name!='Automatic':
             self.select_target(name)
         elif self.can_switch() or (self.editable() and name=='Automatic'):
@@ -1512,6 +1518,8 @@ class DragonBreath(Adw.Application):
             return
         if not self.proc or (self.waiting and op!='monitor') or (self.leaving and op!='monitor'):
             return
+        if op!='read':
+            self.events.cancel_deferred()
         if op in ('test','apply','calibrate','boost') and not self.demo and self.control:
             self.guard.acquire()
         req={'op':op}

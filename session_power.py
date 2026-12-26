@@ -103,6 +103,14 @@ class SourceChange:
 
 
 @dataclass
+class DeferredSwitch:
+    inputs: tuple
+    current: str | tuple
+    target: str | tuple
+    cool_since: float | None = None
+
+
+@dataclass
 class Resume:
     profile: str | tuple
     before: tuple
@@ -131,7 +139,7 @@ class SessionPower:
 
     def reset(self):
         self.edge = SourceChange()
-        self.plan = self.switch_source = None
+        self.plan = self.switch_source = self.deferred = None
         self.note = ''
 
     def save(self, rules):
@@ -250,35 +258,73 @@ class SessionPower:
             a.end_control('sleep')
             a.win.present()
 
+    def cancel_deferred(self):
+        if self.deferred:
+            self.deferred = None
+            self.note = ''
+
     def observe(self, source, reply, mode=None):
         a = self.app
         if (a.demo or not (self.rules.switch or self.rules.desktop) or self.plan or
                 (a.sample or {}).get('active') != 'apply'):
+            self.cancel_deferred()
             self.edge = SourceChange()
             return
         if reply == 'apply':
+            self.cancel_deferred()
             self.edge = SourceChange()
             self.note = ''
         inputs = self.rules.inputs(source, mode)
+        # Cancel on the very first conflicting reading, even before debounce.
+        if self.deferred and inputs != self.deferred.inputs:
+            self.cancel_deferred()
         before = self.edge.baseline
-        if not self.edge.observe(inputs[0], time.monotonic(), inputs[1]):
-            return
-        self.note = ''
-        key = self.rules.target(before, inputs)
-        if key == KEEP:
-            return
-        current = self.current()
-        target = self.resolve(key)
-        if target == current or not self.valid(current, a.sample):
-            return
-        if not self.valid(target, a.sample):
-            self.note = f'Power switch skipped. Check and test {key} before use.'
-            return
-        if not a.can_switch() or a.tray_prompt or a.preview or a.drag or a.guard.fd is None:
+        now = time.monotonic()
+        if self.edge.observe(inputs[0], now, inputs[1]):
+            self.note = ''
+            key = self.rules.target(before, inputs)
+            if key == KEEP:
+                return
+            current = self.current()
+            target = self.resolve(key)
+            if target == current or not self.valid(current, a.sample):
+                return
+            if not self.valid(target, a.sample):
+                self.note = f'Power switch skipped. Check and test {key} before use.'
+                return
+            self.try_switch(DeferredSwitch(inputs, current, target), now)
+        elif self.deferred:
+            self.try_switch(self.deferred, now)
+
+    def try_switch(self, change, now):
+        a = self.app
+        s = a.sample
+        # The only reason to wait is a valid high temperature. A heat warning
+        # still takes priority over the pending status in the dashboard.
+        stale = self.deferred and (change.current != self.current()
+                or not self.valid(change.current, s) or not self.valid(change.target, s))
+        if (stale or not a.switch_session_ready() or a.tray_prompt or a.preview or a.drag
+                or a.guard.fd is None or core.temperature_fault(s)
+                or (s.get('warning') and s['warning'] != core.heat_warning(s))):
+            self.cancel_deferred()
             self.note = 'Power switch skipped. Kept the current profile.'
             return
-        self.switch_source = inputs
-        a.begin_switch(target, 'apply')
+        if s['cpu'] >= 70 or s['gpu'] >= 65:
+            self.deferred = change
+            change.cool_since = None
+            name = change.target[0] if isinstance(change.target, tuple) else change.target
+            self.note = f'{name} pending · Waiting for CPU below 70 °C and GPU below 65 °C for 3 s.'
+            return
+        if self.deferred:
+            if change.cool_since is None:
+                change.cool_since = now
+            if now - change.cool_since < 3:
+                return
+            self.cancel_deferred()
+        # One attempt only. The normal handoff verifies Automatic and checks
+        # both the power inputs and the target again before applying.
+        self.switch_source = change.inputs
+        a.begin_switch(change.target, 'apply')
 
     def confirm_switch(self, source, target, mode=None):
         expected, self.switch_source = self.switch_source, None

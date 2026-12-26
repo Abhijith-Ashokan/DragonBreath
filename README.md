@@ -2,7 +2,7 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.5.2 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.5.3 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
@@ -11,7 +11,11 @@ Watch the CPU and GPU fans independently, see when they stop, and test a profile
 
 [Install on Ubuntu](#install-on-ubuntu) · [Try the demo](#run-without-installing) · [Choose a profile](#choose-a-fan-profile) · [Recovery](#manual-control-and-recovery)
 
-## New in v0.5.2
+## New in v0.5.3
+
+Unplugged while gaming? If heat is the only thing blocking a [power switch](docs/guide.md#power-and-sleep), DragonBreath keeps your current profile running. It retries once after the CPU stays below 70 °C and the GPU below 65 °C together for three seconds. A new power change or a manual profile choice cancels the pending switch.
+
+## Changes in v0.5.2
 
 In **Settings**, choose a startup preview, set per-profile Turbo limits and optionally follow Ubuntu’s **Power Saver**, **Balanced** and **Performance** modes. DragonBreath starts disconnected. Ubuntu keeps control of the desktop power mode.
 
@@ -233,7 +237,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.5.2_all.deb
+sudo apt install ./gl63-fans_0.5.3_all.deb
 dragonbreath --demo
 ```
 
