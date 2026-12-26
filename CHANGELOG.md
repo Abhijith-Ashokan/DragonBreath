@@ -1,5 +1,11 @@
 # DragonBreath release history
 
+## v0.6.1
+
+- Preserve the original profile when an application restarts during a deferred return.
+- Keep the return profile across verified resume unless a mapped power change takes precedence. Check for application exits again after wake.
+- Explain that custom cooldowns pause automatic switching throughout the run.
+
 ## v0.6.0
 
 - Added full-run GPU statistics, speed trends, CPU ramp evidence and calibration history.

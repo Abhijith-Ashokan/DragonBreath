@@ -2,7 +2,7 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.6.0 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.6.1 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
@@ -10,6 +10,10 @@ Watch the CPU and GPU fans independently, see when they stop, and test a profile
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
 [Install on Ubuntu](#install-on-ubuntu) · [Try the demo](#run-without-installing) · [Choose a profile](#choose-a-fan-profile) · [Recovery](#manual-control-and-recovery)
+
+## v0.6.1
+
+Application profiles now remember where to return if an app reopens while the laptop is cooling or stays open across sleep. The custom cooldown banner explains when automatic switching is paused.
 
 ## New in v0.6.0
 
@@ -143,7 +147,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.6.0_all.deb
+sudo apt install ./gl63-fans_0.6.1_all.deb
 dragonbreath --demo
 ```
 

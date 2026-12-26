@@ -159,6 +159,7 @@ class Resume:
     stage: str = 'parking'
     after: tuple | None = None
     retries: int = 0
+    app_previous: str | tuple | None = None
 
 
 def eligible(target, sample, rules):
@@ -263,7 +264,7 @@ class SessionPower:
         current = self.current()
         if not self.valid(current, a.sample):
             return False
-        self.plan = Resume(current, self.snapshot())
+        self.plan = Resume(current, self.snapshot(), app_previous=self.app_previous)
         a.win.set_sensitive(False)
         a.command('park')
         return True
@@ -322,7 +323,10 @@ class SessionPower:
         target = plan.profile if key == KEEP else self.resolve(key)
         if (a.ready_to_start() and a.control and a.guard.fd is not None
                 and self.valid(target, sample) and self.complete(inputs) and inputs == plan.after):
+            # A mapped power change owns the new run, even if it picked the same preset.
             a.start_target(target, 'apply')
+            if key == KEEP and a.waiting:
+                self.app_transfer = plan.app_previous
         else:
             self.note = 'Resume skipped. Check power, readings and profile eligibility.'
             a.end_control('sleep')
@@ -333,8 +337,12 @@ class SessionPower:
             self.deferred = None
             self.note = ''
 
-    def application_change(self, key, now, reset):
-        if reset or key is None or self.app_baseline is None:
+    def application_change(self, key, now):
+        if key is None and self.app_previous:
+            # Unknown is not an exit. Require a fresh, continuous observation.
+            self.app_candidate = None
+            return False
+        if key is None or self.app_baseline is None:
             self.app_baseline, self.app_candidate = key, None
             return False
         if key == self.app_baseline:
@@ -362,12 +370,22 @@ class SessionPower:
         app_key = running_target(self.rules)
         expected = (*inputs, app_key)
         now = time.monotonic()
-        app_changed = self.application_change(app_key, now, reply == 'apply')
         if reply == 'apply':
             self.app_previous, self.app_transfer = self.app_transfer, None
-        # Cancel on the very first conflicting reading, even before debounce.
+            # Only an app-owned run has a return profile. Compare the first
+            # fresh reading with the applied preset, even after sleep.
+            self.app_baseline = self.current() if self.app_previous else None
+            self.app_candidate = None
+        # Cancel on the first conflicting reading, even before debounce.
         if self.deferred and expected != self.deferred.inputs:
+            if (self.app_previous and self.deferred.inputs == (*inputs, KEEP)
+                    and self.deferred.target == self.app_previous):
+                # Even a brief restart interrupts an exit. Require a fresh
+                # three seconds without the app before trying to return.
+                self.app_baseline = self.deferred.current
+                self.app_candidate = None
             self.cancel_deferred()
+        app_changed = self.application_change(app_key, now)
         before = self.edge.baseline
         changed = self.edge.observe(inputs[0], now, inputs[1])
         if changed or app_changed:
@@ -380,7 +398,9 @@ class SessionPower:
                 target = self.resolve(key)
             elif app_changed and not self.edge.candidate and self.complete(inputs):
                 if app_key == KEEP:
-                    target, self.app_previous = self.app_previous, None
+                    # A restart may cancel a hot return before it can apply.
+                    # Only the confirmed handoff consumes the return profile.
+                    target = self.app_previous
                     if not target:
                         return
                     key = target[0] if isinstance(target, tuple) else target

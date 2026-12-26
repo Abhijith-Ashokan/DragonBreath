@@ -49,7 +49,9 @@ The helper raises the GPU minimum through 53%, 59% and 65%, spending about 20 se
 
 From Automatic, choose **Custom profiles → Edit a copy** or load a saved custom pair. Under **Experimental cooldown**, set CPU and GPU independently to **Off**, **15 s** or **30 s**. Each crossed temperature step can temporarily raise lower points on that fan. Its timer starts on cooling back to the threshold or below. Renewed heat resets the timer. The selected base curve and every higher firmware step remain available. No extra hold runs by default.
 
-Choose **Test 30 s** and remain at idle. A successful test applies only to the same curves, Turbo choice and durations in this session. It does not exercise all temperature steps. The chart and banner show active minima. To save the base curves, turn both holds off. Experimental holds cannot be selected by a rule or resumed after sleep or Boost. Selecting another profile clears the durations.
+Choose **Test 30 s** and remain at idle. A successful test applies only to the same curves, Turbo choice and durations in this session. It does not exercise all temperature steps. The chart and banner show active minima. To save the base curves, turn both holds off. Experimental holds cannot be selected by a rule or resumed after sleep or Boost.
+
+**Automatic switching pauses for the whole run** when either custom cooldown is enabled, even between holds. Charger, desktop power and application changes are ignored. They are never queued for later. To use switching again, apply an eligible profile with both holds off. Selecting another profile clears the durations.
 
 ## Balanced and custom profiles
 
@@ -216,7 +218,9 @@ On wake the same priority applies to changes during sleep. Missing or unstable r
 
 In **Settings → Application profiles**, enter one exact Linux executable name per built-in profile. Choose **Save application names**, then enable switching. For example, `java` matches all visible Java processes for your user, including those unrelated to Minecraft. Use distinctive names. The desktop app compares executable names from `/proc` locally. It never runs those names, reads command lines or logs process lists. The first matching row wins.
 
-Start an eligible profile yourself. Already running applications establish the initial state. A new match or the last matching process exiting must remain stable for three seconds. The usual trial and temperature requirements apply. When the last match exits, DragonBreath tries to return to the profile active before the first switch. A manual selection resets the baseline. Mapped power changes take precedence. After sleep, application matching starts from a fresh baseline.
+Start an eligible profile yourself. Already running applications establish the initial state. A new match or the last matching process exiting must remain stable for three seconds. The usual trial and temperature requirements apply. When the last match exits, DragonBreath tries to return to the profile active before the first switch. A manual selection resets the baseline. Mapped power changes take precedence. If an application reopens while its return is waiting for cooler readings, the pending switch is cancelled. Closing it again still returns to the original profile once temperatures allow.
+
+After a verified wake, an application that switched the profile keeps its return profile unless a mapped power change takes precedence. If the application closed during sleep, DragonBreath checks for three seconds after resuming before attempting the return. Other runs start with a fresh application baseline.
 
 **Return to the previous profile after Cooler Boost** is off by default. When enabled, starting Boost from an eligible profile remembers it for that operation only. Normal timer expiry must restore Automatic, verify original curves, obtain corroborated fan readings, and pass temperature, power, application and profile checks. An early stop, fault, sleep, missing safeguard or conflicting change cancels the return. Boost started from Automatic stays in Automatic afterwards.
 
@@ -330,4 +334,4 @@ A failed Quiet transition records a specific known reason in Fan events. Unrecog
 
 Run `/usr/bin/python3 -m unittest -q` and `./check_package.sh` from the repository root. The latter builds and extracts the package in a temporary directory, checks installed files and exercises the packaged simulator. It never requests live control.
 
-A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.6.0_all.deb.sha256`, adjusting the version for other releases.
+A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.6.1_all.deb.sha256`, adjusting the version for other releases.

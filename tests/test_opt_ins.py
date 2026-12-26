@@ -176,3 +176,137 @@ class Options(unittest.TestCase):
         self.assertFalse(self.commands())
         a.confirm.call_args.args[3]()
         self.assertEqual(self.commands(),[dict(op='calibrate',fan='gpu')])
+
+    def running_performance(self, **rules):
+        self.app_event()
+        a = self.a
+        a.events.rules = Rules(applications=True, app_performance='java', **rules)
+        a.receive(a.proc, self.approved)
+        self.valid_auto = dict(self.auto, validated=['Performance'])
+        a.receive(a.proc, self.valid_auto)
+        self.assertEqual(self.commands()[-1]['preset'], 'Performance')
+        del self.approved['quiet_floor'], self.approved['quiet_reason']
+        a.receive(a.proc, self.approved)
+        self.assertEqual(a.active_profile(), 'Performance')
+        self.assertEqual(a.events.app_previous, 'Quiet')
+
+    def settle_app(self, target, **readings):
+        a = self.a
+        self.lookup.return_value = target
+        sample = dict(self.approved, **readings)
+        a.receive(a.proc, sample)
+        a.events.app_since -= 3
+        a.receive(a.proc, sample)
+
+    def verify_return(self):
+        a = self.a
+        self.assertEqual(self.commands()[-1], dict(op='restore'))
+        a.receive(a.proc, self.valid_auto)
+        self.assertEqual(self.commands()[-1]['policy'], 'quiet-stop')
+        a.receive(a.proc, self.quiet)
+        self.assertIsNone(a.events.app_previous)
+        self.assertEqual(a.active_profile(), 'Quiet')
+
+    def test_reopened_app_preserves_return_until_cool(self):
+        self.running_performance()
+        a = self.a
+        self.settle_app(KEEP, cpu=70)
+        self.assertIsNotNone(a.events.deferred)
+        self.settle_app('Performance', cpu=70)
+        self.assertIsNone(a.events.deferred)
+        self.settle_app(KEEP, gpu=65)
+        a.receive(a.proc, self.approved)
+        self.assertEqual(len(self.commands()), 2)
+        self.assertIsNotNone(a.events.deferred)
+        a.events.deferred.cool_since -= 3
+        a.receive(a.proc, self.approved)
+        self.verify_return()
+
+    def resume_performance(self, app_after='Performance', unplug=False):
+        a = self.a
+        a.power = MagicMock()
+        a.power.snapshot.return_value = dict(power_source='AC')
+        self.running_performance(resume=True, switch=True, battery='Performance')
+        a.command('read')
+        a.prepare_sleep()
+        a.receive(a.proc, self.approved)
+        a.receive(a.proc, dict(self.valid_auto, parked=True))
+        self.lookup.return_value = app_after
+        if unplug:
+            a.power.snapshot.return_value = dict(power_source='Battery')
+        with patch('desktop.session_power.GLib.timeout_add') as later:
+            a.events.resume()
+            _, callback, plan = later.call_args.args
+            self.assertFalse(callback(plan))
+        a.receive(a.proc, dict(self.valid_auto, awake=True))
+        self.assertEqual(self.commands()[-1]['preset'], 'Performance')
+        a.receive(a.proc, self.approved)
+
+    def test_app_exit_after_verified_resume_returns_to_original(self):
+        self.resume_performance()
+        self.settle_app(KEEP)
+        self.verify_return()
+
+    def test_exit_during_sleep_needs_fresh_debounce(self):
+        self.resume_performance(app_after=KEEP)
+        a = self.a
+        self.assertFalse(a.handoff)
+        a.events.app_since -= 3
+        a.receive(a.proc, self.approved)
+        self.verify_return()
+
+    def test_mapped_power_change_on_wake_supersedes_app_return(self):
+        self.resume_performance(unplug=True)
+        self.assertIsNone(self.a.events.app_previous)
+        self.settle_app(KEEP)
+        self.assertFalse(self.a.handoff)
+
+    def test_custom_hold_explains_blocked_power_switch(self):
+        a = self.a
+        a.events.rules = Rules(switch=True)
+        a.power = MagicMock()
+        a.message = MagicMock()
+        a.holds = (15, 0)
+        sample = dict(self.auto, active='apply', original=False, mode=self.quiet['mode'],
+                      held_minimum=[0, 0])
+        for source in ('AC', 'Battery'):
+            a.power.snapshot.return_value = dict(power_source=source)
+            a.receive(a.proc, sample)
+        a.events.edge.since -= 3
+        a.receive(a.proc, sample)
+        self.assertFalse(self.commands())
+        self.assertIsNone(a.events.deferred)
+        self.assertIn('Automatic switching paused', a.message.set_text.call_args.args[0])
+        a.receive(a.proc, dict(sample, warning='Check fan'))
+        self.assertEqual(a.message.set_text.call_args.args[0], 'Check fan')
+
+    def test_brief_restart_rechecks_exit_before_return(self):
+        self.running_performance()
+        a = self.a
+        self.settle_app(KEEP, cpu=70)
+        self.lookup.return_value = 'Performance'
+        a.receive(a.proc, self.approved)
+        self.assertIsNone(a.events.deferred)
+        self.lookup.return_value = KEEP
+        a.receive(a.proc, self.approved)
+        self.assertFalse(a.handoff)
+        a.events.app_since -= 3
+        a.receive(a.proc, self.approved)
+        self.verify_return()
+
+    def test_unknown_app_reading_after_wake_is_not_an_exit(self):
+        self.resume_performance(app_after=None)
+        a = self.a
+        a.receive(a.proc, self.approved)
+        self.assertFalse(a.handoff)
+        self.settle_app(KEEP)
+        self.verify_return()
+
+    def test_manual_profile_resets_return(self):
+        self.running_performance()
+        a = self.a
+        a.requests.append('apply')
+        a.receive(a.proc, self.approved)
+        self.assertIsNone(a.events.app_previous)
+        self.settle_app(KEEP)
+        self.assertFalse(a.handoff)

@@ -845,6 +845,8 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
         if s.get('held_minimum'):
             cpu,gpu=s['held_minimum']
             info=f'Custom minimum · CPU {cpu}% · GPU {gpu}%. '+advice
+            if s['active']=='apply':
+                info+='\nAutomatic switching paused for this custom cooldown profile.'
         if 'quiet_floor' in s:
             info=f"CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}.\n{advice}"
         if not info:

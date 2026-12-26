@@ -435,7 +435,7 @@ class ProfileEditor:
             detail+=' The 40% and 47% holds can end after 5 seconds at or below 46 °C.'
             detail+=self.turbo_detail()
         if op!='boost' and any(self.holds):
-            detail+=f'\n\nExperimental holds after cooling · CPU {self.holds[0]} s · GPU {self.holds[1]} s. Session only.'
+            detail+=f'\n\nExperimental holds after cooling · CPU {self.holds[0]} s · GPU {self.holds[1]} s. Session only. Automatic switching is paused while applied.'
         if op!='boost':
             detail+='\n\nCPU %   '+'  '.join(map(str,self.values[0]))+'\nGPU %   '+'  '.join(map(str,self.values[1]))
         if op=='apply' and not self.demo:
