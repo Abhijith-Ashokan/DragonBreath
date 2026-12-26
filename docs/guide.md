@@ -184,6 +184,10 @@ While parked, the helper accepts only a wake request and times out after 30 seco
 **Switch profiles when the power source changes** follows UPower while an eligible built-in is applied. A change must persist for three seconds. The initial reading and the first reading after missing data establish a baseline. Each source can use **Keep current** or a built-in. A switch first verifies restoration, then rechecks the source and applies the target. An unvalidated target never starts a trial. Quiet uses the saved fan-stop and Turbo choices, including the system-wide effect of disabling Turbo. Ubuntu power profiles are read only.
 
 With both options enabled, a stable charger change during sleep selects the new source’s target on wake. Missing or unstable power data or an ineligible target can prevent reapplication. These features have simulator coverage. Physical sleep and charger transitions still need verification on the GL63 8RC.
+
+## Saved preferences and startup
+
+- **Power and sleep** choices live in `$XDG_CONFIG_HOME/dragonbreath/power.json`. Missing or invalid settings leave both options off. The file contains no authorization or trial results.
 - **☰ → About DragonBreath** shows the version of the running app.
 - **Profiles** stores up to 40 named pairs in `$XDG_CONFIG_HOME/dragonbreath/profiles.json` (normally `~/.config/dragonbreath/profiles.json`). Demo profiles last only for that session. The helper checks the pair again before use.
 - **Preferences** in `$XDG_CONFIG_HOME/dragonbreath/settings.json` remember your last named profile selection, fan-stop choice and Turbo checkbox. Unsaved curve edits stay in memory. A missing saved profile falls back to a Quiet preview. The app preserves unreadable settings and shows a warning. A new launch always starts disconnected.
@@ -219,7 +223,7 @@ Each sample records the desktop power state from v0.4.13 onward. In v0.4.14 the 
 
 **Run history** shows the latest available sample for each session. **Sensor history** and **Fan events** show the power context at the corresponding sample. To check changes, record a run, note the time of a charger or desktop profile change and compare the rows before and after that time. Use `elapsed_ms` to measure durations. A profile can stay the same when you plug in or unplug.
 
-The GUI reads cached system D-Bus properties and supports the older `net.hadess.PowerProfiles` interface. Changes can appear a sample or more after a physical event. These readings describe what the desktop reported. They do not measure charging current, battery drain or CPU frequency limits. Missing or unsupported readings are blank in CSV, including during service startup, for older recordings and for desktop power and frequency in the simulator. The demo reports simulated Turbo permission. The app never fills previous samples from current settings. It does not change power profiles or use these fields for fan decisions.
+The GUI reads cached system D-Bus properties and supports the older `net.hadess.PowerProfiles` interface. Changes can appear a sample or more after a physical event. These readings describe what the desktop reported. They do not measure charging current, battery drain or CPU frequency limits. Missing or unsupported readings are blank in CSV, including during service startup, for older recordings and for desktop power and frequency in the simulator. The demo reports simulated Turbo permission. The app never fills previous samples from current settings. Only the opt-in source switch uses AC or battery status to select a fan profile. DragonBreath leaves the desktop power profile unchanged.
 
 ### Reading a fan event
 

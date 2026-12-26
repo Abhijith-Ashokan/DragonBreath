@@ -1664,10 +1664,13 @@ class DragonBreath(Adw.Application):
                 self.refresh()
                 if not (s.get('pending') or s.get('warning') or s.get('notice')):
                     self.message.set_text('Profile not applied. Check the readings and try again.')
-        elif reply=='apply' and self.return_to_tray:
-            self.return_to_tray=False
-            if self.can_hide_applied():
+        elif reply=='apply':
+            if self.return_to_tray and self.can_hide_applied():
                 self.minimize()
+            self.return_to_tray=False
+            if s['active']!='apply' and not self.win.get_visible():
+                self.win.present()
+            self.events.observe(source,reply)
         elif self.handoff:
             if reply=='restore':
                 target,op=self.handoff

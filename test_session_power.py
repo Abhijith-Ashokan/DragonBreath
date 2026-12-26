@@ -134,6 +134,19 @@ class PowerEventsTests(unittest.TestCase):
         a.events.edge.since -= 3
         a.receive(a.proc, sample)
 
+    def test_manual_tray_selection_resets_previous_source_event(self):
+        a = self.a
+        a.events.rules = Rules(switch=True)
+        a.events.edge.observe('Battery', 0)
+        a.events.edge.observe('AC', 1)
+        self.source('AC')
+        a.return_to_tray = True
+        a.requests.append('apply')
+        a.receive(a.proc, self.quiet)
+        a.receive(a.proc, dict(self.quiet, validated=['Balanced']))
+        self.assertEqual(self.commands(), [])
+        self.assertEqual(a.events.edge.stable, 'AC')
+
     def test_source_change_verifies_restoration_first(self):
         self.to_ac()
         a = self.a
