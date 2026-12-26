@@ -3,10 +3,20 @@ from . import profiles, recovery
 from .hardware import ADV, BOOST, MODE
 from .policies import FAST_TEMP, START_TEMP, STOP_TEMP
 from .profiles import CPU_T, GPU, QUIET_IDLE, calibration_curve, check, quiet_curve
-from .sensors import temperature_fault
+from .sensors import heat_warning, temperature_fault
 
 
 class FanTransitions:
+    def track_trial_heat(self, sample):
+        # A cool main poll must never erase heat seen between polls.
+        if self.active == 'test' and heat_warning(sample):
+            self.trial_hot = True
+
+    def quiet_readings(self, sample):
+        fresh = self.sensors.transition_readings(sample)
+        self.track_trial_heat(fresh)
+        return fresh
+
     def adjust_quiet(self, sample, now):
         # Keep the original fallback deadline if a fast release loses
         # eligibility between sampling and committing the new table.
@@ -24,7 +34,7 @@ class FanTransitions:
                               previous_cpu=old, cpu=target, gpu=GPU, policy=self.policy,
                               **({'preset': self.preset} if self.preset else {}))
         if self.policy == 'quiet-stop' and old[0] == 0:
-            readings = self.sensors.transition_readings(sample)
+            readings = self.quiet_readings(sample)
             check(not temperature_fault(readings) and self.now()-now <= 3,
                   'Telemetry changed before fan start.')
             if self.active == 'test':
@@ -38,7 +48,7 @@ class FanTransitions:
                 self.quiet.reason = 'Cooled before startup · waiting for 46 °C'
                 return
         elif target[0] == 0:
-            readings = self.sensors.transition_readings(sample)
+            readings = self.quiet_readings(sample)
             check(self.policy == 'quiet-stop' and not temperature_fault(readings)
                   and self.now()-now <= 3 and 1400 <= readings['cr'] <= 6500,
                   'Telemetry changed before fan stop.')
@@ -50,7 +60,7 @@ class FanTransitions:
                 self.quiet.reason = 'Waiting for cooling'
                 return
         elif target[0] == QUIET_IDLE:
-            readings = self.sensors.transition_readings(sample)
+            readings = self.quiet_readings(sample)
             check(self.quiet.confirmed and 1400 <= readings['cr'] <= 6500
                   and not temperature_fault(readings) and self.now()-now <= 3,
                   'Quiet rotation or telemetry changed before the idle step.')
@@ -88,6 +98,7 @@ class FanTransitions:
         recovery.save_profile(self.io, self.turbo_boot, kind=self.active, policy=self.policy,
                               previous_pair=self.effective, cpu=target[0], gpu=target[1])
         fresh = self.sensors.readings()
+        self.track_trial_heat(fresh)
         check(not temperature_fault(fresh) and fresh['mode'] == ADV and not fresh['boost']
               and self.tables() == self.effective and self.now()-now <= 3,
               'Conditions changed during custom cooldown.')

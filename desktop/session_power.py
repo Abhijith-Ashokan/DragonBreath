@@ -184,7 +184,7 @@ class SessionPower:
         self.boost_return = None
         self.app_previous = self.app_candidate = self.app_baseline = self.app_transfer = None
         self.edge = SourceChange()
-        self.plan = self.switch_source = self.deferred = None
+        self.plan = self.switch_source = self.deferred = self.pending_app = None
         self.note = ''
 
     def save(self, rules):
@@ -238,7 +238,8 @@ class SessionPower:
         if self.rules.return_boost and self.app.guard.fd is not None:
             current = self.current()
             if self.valid(current, self.app.sample):
-                self.boost_return = (current, self.snapshot(), running_target(self.rules))
+                self.boost_return = (current, self.snapshot(), running_target(self.rules),
+                                     self.app_previous)
 
     def after_boost(self, reply, source, mode):
         plan, self.boost_return = self.boost_return, None
@@ -246,7 +247,7 @@ class SessionPower:
         s = a.sample
         if not plan or reply != 'read' or s.get('end_reason') != 'completed':
             return
-        target, power, app_key = plan
+        target, power, app_key, previous = plan
         if (a.control and a.proc and a.editable() and a.ready_to_start() and a.guard.fd is not None
                 and not a.tray_prompt and not s.get('fault_sample') and self.valid(target, s)
                 and all(core.checked(s.get(key, ()))[0] is not None
@@ -254,15 +255,23 @@ class SessionPower:
                 and power == (source, mode) and self.complete(self.rules.inputs(source, mode))
                 and app_key is not None and running_target(self.rules) == app_key):
             a.start_target(target, 'apply')
+            if a.waiting:
+                self.app_transfer = previous
         else:
             self.note = 'Boost ended. Previous profile left off. Check readings and power.'
 
-    def prepare(self):
+    def resume_target(self):
         a = self.app
         if not self.rules.resume or a.demo or not a.can_switch() or a.guard.fd is None:
-            return False
+            return None
+        # current() already re-reads the exact saved curves and Turbo choice.
         current = self.current()
-        if not self.valid(current, a.sample):
+        return current if eligible(current, a.sample, self.rules) else None
+
+    def prepare(self):
+        a = self.app
+        current = self.resume_target()
+        if current is None:
             return False
         self.plan = Resume(current, self.snapshot(), app_previous=self.app_previous)
         a.win.set_sensitive(False)
@@ -333,6 +342,7 @@ class SessionPower:
             a.win.present()
 
     def cancel_deferred(self):
+        self.pending_app = None
         if self.deferred:
             self.deferred = None
             self.note = ''
@@ -385,18 +395,33 @@ class SessionPower:
                 self.app_baseline = self.deferred.current
                 self.app_candidate = None
             self.cancel_deferred()
+        # A brief restart can interrupt an exit before the charger settles.
+        # Compare against the applied profile and qualify the next exit anew.
+        if self.pending_app == KEEP and self.app_previous and app_key != KEEP:
+            self.app_baseline = self.current()
+            self.app_candidate = None
         app_changed = self.application_change(app_key, now)
         before = self.edge.baseline
         changed = self.edge.observe(inputs[0], now, inputs[1])
+        key = self.rules.target(before, inputs) if changed else KEEP
+        # An application can finish debouncing while the charger or desktop
+        # is still settling. Retain the event only for this exact match.
+        if self.pending_app is not None:
+            app_changed = app_changed or app_key == self.pending_app
+            self.pending_app = None
         if changed or app_changed:
             self.note = ''
             current = self.current()
-            key = self.rules.target(before, inputs) if changed else KEEP
             previous = None
             if key != KEEP:
                 self.app_previous = None
                 target = self.resolve(key)
-            elif app_changed and not self.edge.candidate and self.complete(inputs):
+            elif app_changed and self.complete(inputs):
+                if self.edge.candidate:
+                    if (a.switch_session_ready() and a.guard.fd is not None
+                            and not (a.preview or a.tray_prompt or a.drag)):
+                        self.pending_app = app_key
+                    return
                 if app_key == KEEP:
                     # A restart may cancel a hot return before it can apply.
                     # Only the confirmed handoff consumes the return profile.

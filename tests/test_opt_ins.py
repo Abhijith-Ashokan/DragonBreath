@@ -310,3 +310,113 @@ class Options(unittest.TestCase):
         self.assertIsNone(a.events.app_previous)
         self.settle_app(KEEP)
         self.assertFalse(a.handoff)
+
+    def test_return_after_boost_and_app_exit(self):
+        self.running_performance(return_boost=True)
+        a = self.a
+        a.tray_profile('Cooler Boost')
+        a.confirm.call_args.args[3]()
+        a.receive(a.proc, self.valid_auto)
+        a.receive(a.proc, dict(self.valid_auto, active='boost', boost=True))
+        self.assertEqual(self.commands()[-1]['op'], 'boost')
+        a.requests.append('read')
+        a.receive(a.proc, dict(self.valid_auto, end_reason='completed',
+                               cpu_periods=[0, 0], gpu_periods=[0, 0]))
+        self.assertEqual(self.commands()[-1]['preset'], 'Performance')
+        a.receive(a.proc, self.approved)
+        self.settle_app(KEEP)
+        self.verify_return()
+
+    def exit_while_unplugging(self, offset, battery=KEEP):
+        a = self.a
+        a.power = MagicMock()
+        a.power.snapshot.return_value = dict(power_source='AC')
+        self.running_performance(switch=True, battery=battery)
+        self.lookup.return_value = KEEP
+        clock = patch('desktop.session_power.time')
+        self.addCleanup(clock.stop)
+        self.clock = clock.start()
+
+        def poll(second):
+            self.clock.monotonic.return_value = second
+            if second == offset:
+                a.power.snapshot.return_value = dict(power_source='Battery')
+            a.receive(a.proc, self.approved)
+
+        for second in range(4):
+            poll(second)
+        self.assertIsNone(a.handoff)
+        return poll
+
+    def test_exit_one_second_before_unmapped_power_change(self):
+        poll = self.exit_while_unplugging(1)
+        poll(4)
+        self.verify_return()
+
+    def test_exit_while_charger_settles_waits_for_stable_power(self):
+        poll = self.exit_while_unplugging(3)
+        poll(4)
+        poll(5)
+        self.assertIsNone(self.a.handoff)
+        poll(6)
+        self.verify_return()
+
+    def test_mapped_charger_change_supersedes_pending_exit(self):
+        poll = self.exit_while_unplugging(1, 'Performance')
+        poll(4)
+        self.assertIsNone(self.a.events.app_previous)
+        self.assertIsNone(self.a.handoff)
+
+    def test_restart_cancels_exit_during_power_change(self):
+        poll = self.exit_while_unplugging(2)
+        self.lookup.return_value = 'Performance'
+        for second in range(4, 8):
+            poll(second)
+        self.assertIsNone(self.a.handoff)
+        self.settle_app(KEEP)
+        self.verify_return()
+
+    def test_manual_preview_discards_exit_waiting_for_charger(self):
+        poll = self.exit_while_unplugging(1)
+        self.a.preview_preset('Steady')
+        self.a.preview_preset('Performance')
+        poll(4)
+        self.assertIsNone(self.a.handoff)
+
+    def test_modified_saved_profile_resume_banner(self):
+        a = self.a
+        a.receive(a.proc, self.auto)
+        pair = [list(row) for row in self.gui.core.FIXED_PRESETS['Steady']]
+        a.prefs.save('CAD', pair, False)
+        a.select_target(('CAD', pair, False))
+        a.events.rules = Rules(resume=True)
+        a.message = MagicMock()
+        state = dict(self.auto, mode=self.quiet['mode'], original=False, active='apply')
+
+        def banner():
+            state['custom_trials'] = [self.gui.core.profiles.custom_key(a.values, a.policy())]
+            a.receive(a.proc, state)
+            return a.message.set_text.call_args.args[0]
+
+        self.assertIn('Resume checks enabled', banner())
+        a.receive(a.proc, self.auto)
+        a.custom_limit = True
+        self.assertNotIn('Resume checks enabled', banner())
+        a.receive(a.proc, self.auto)
+        a.custom_limit = False
+        a.values[0][0] = 0
+        a.sync()
+        self.assertNotIn('Resume checks enabled', banner())
+        a.prepare_sleep()
+        self.assertEqual(self.commands()[-1]['op'], 'monitor')
+
+    def test_brief_restart_while_charger_settles_requires_fresh_exit(self):
+        poll = self.exit_while_unplugging(2)
+        self.lookup.return_value = 'Performance'
+        poll(4)
+        self.lookup.return_value = KEEP
+        for second in range(5, 8):
+            poll(second)
+            self.assertIsNone(self.a.handoff)
+        poll(8)
+        self.verify_return()

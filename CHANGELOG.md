@@ -1,5 +1,14 @@
 # DragonBreath release history
 
+## v0.6.2
+
+- Count high temperatures measured during fan transitions when deciding whether a trial passed. Older Balanced approvals require a fresh 90-second test.
+- Verify idle conditions, firmware, write access and original controller settings again after saving the recovery record for CPU or GPU calibration.
+- Preserve the original application return profile through a verified Cooler Boost return.
+- Wait for a pending charger or desktop change before acting on an application change. An explicit power mapping takes priority.
+- Clear session-only approvals when a Turbo conflict ends a trial.
+- Show resume eligibility using the same profile, curve and Turbo checks as the sleep handler.
+
 ## v0.6.1
 
 - Preserve the original profile when an application restarts during a deferred return.

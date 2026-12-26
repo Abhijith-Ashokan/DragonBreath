@@ -835,9 +835,7 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
         info=s['notice']
         if reply in ('test','boost','calibrate','apply') or (reply=='restore' and not self.handoff):
             self.events.note=''
-        resume_enabled=(s['active']=='apply' and self.events.rules.resume and not s.get('held_minimum') and
-                        (self.active_profile() in PROFILES or self.saved_profile is not None)
-                        and self.guard.fd is not None)
+        resume_enabled=self.events.resume_target() is not None
         advice=('Stay nearby. Resume checks enabled.' if resume_enabled else
                 'Stay nearby and restore before sleep.')
         if s['active']=='calibrate':

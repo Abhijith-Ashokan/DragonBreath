@@ -62,7 +62,8 @@ class PresetTrials:
             return json.dumps([2, 'disable_turbo', json.loads(PresetTrials.receipt(name))]).encode()
         if name == profiles.BALANCED.name:
             profile = profiles.BALANCED
-            return json.dumps([1, FW.decode(), CPU_T, GPU_T, name, profile.pair,
+            # Earlier Balanced receipts did not account for heat on transition reads.
+            return json.dumps([2, FW.decode(), CPU_T, GPU_T, name, profile.pair,
                                profile.policy, profile.trial_seconds]).encode()
         # Bump the format if the fixed trial requirements change.
         return json.dumps([1, FW.decode(), CPU_T, GPU_T, name, FIXED_PRESETS[name]]).encode()
@@ -172,6 +173,32 @@ class Controller(FanTransitions):
         self.changed = self.pending = False
         self.notice = 'Original settings restored and verified.'
 
+    def clear_session_trials(self):
+        self.approved = self.approved_policy = None
+        self.custom_trials.clear()
+
+    def prepare_calibration(self, record):
+        # The synchronous journal save can outlast the initial idle reading.
+        before = self.now()
+        self.io.save(record)
+        self.pending = True
+        try:
+            self.board.verify()
+            self.io.verify_gate()
+            check(self.tables() == (CPU, GPU), 'Curves changed before calibration.')
+            fresh = self.sensors.readings()
+            check(fresh['mode'] == AUTO and not fresh['boost'],
+                  'Fan mode changed before calibration.')
+            check(0 <= self.now()-before <= 3, 'Calibration start timed out.')
+            check(10 <= fresh['cpu'] < 45 and 10 <= fresh['gpu'] < 45,
+                  'Calibration requires both chips below 45 °C.')
+        except Exception:
+            # No controller or Turbo writes yet. Discard only our unused
+            # journal, without attempting to undo external changes.
+            self.io.save(None)
+            self.pending = False
+            raise
+
     def start(self, cmd):
         check(not self.active and not self.pending, 'Restore original first.')
         self.board.verify()
@@ -201,8 +228,7 @@ class Controller(FanTransitions):
         if action == 'calibrate':
             check(set(cmd) == ({'op', 'fan'} if gpu_cal else {'op'}), 'Calibration uses the built-in sequence only.')
             check(sample['cpu'] < 45 and sample['gpu'] < 45, 'Calibration requires both chips below 45 °C.')
-            self.approved = self.approved_policy = None
-            self.custom_trials.clear()
+            self.clear_session_trials()
             seq = (profiles.gpu_calibration_curve(profiles.GPU_STEPS[0]) if gpu_cal
                    else calibration_curve(CAL_STEPS[0]))
         elif action == 'boost':
@@ -241,10 +267,10 @@ class Controller(FanTransitions):
             if enabled:
                 self.turbo_boot = self.turbo.boot_id()
         self.calibration = None
-        if gpu_cal:
-            self.io.save(dict(kind='gpu-calibration', cpu=seq[0], gpu=seq[1], policy='fixed'))
-        elif action == 'calibrate':
-            self.io.save(dict(kind=action, speed=CAL_STEPS[0]))
+        if action == 'calibrate':
+            record = (dict(kind='gpu-calibration', cpu=seq[0], gpu=seq[1], policy='fixed')
+                      if gpu_cal else dict(kind=action, speed=CAL_STEPS[0]))
+            self.prepare_calibration(record)
         else:
             fields = {'preset':preset} if preset else {}
             recovery.save_profile(self.io, self.turbo_boot, kind=action,
@@ -318,8 +344,7 @@ class Controller(FanTransitions):
             # Normal time limits, invalid telemetry and control faults still win.
             verified, fan_fault = self.sensors.control_readings(sample)
             cause = temperature_fault(sample) or cause or fan_fault
-            if heat_warning(sample) and action == 'test':
-                self.trial_hot = True
+            self.track_trial_heat(sample)
             if not cause:
                 for i, (key, temp, threshold) in enumerate((('cr', sample['cpu'], 50), ('gr', sample['gpu'], 55))):
                     expected = action == 'boost' or self.effective[i][0] or temp > threshold
@@ -347,10 +372,10 @@ class Controller(FanTransitions):
                     fault_sample['active'] = action
                     fault_sample['sensor_events'].append('Restore after ' + cause)
                     self.trials.invalidate(self.preset)
-                    self.approved = self.approved_policy = None
-                    self.custom_trials.clear()
+                    self.clear_session_trials()
                     self.notice = cause+' '+self.notice
                 elif action == 'test' and self.trial_turbo_conflict:
+                    self.clear_session_trials()
                     end_reason = 'controller_fault'
                     self.notice = 'Turbo Boost changed during the trial. Automatic restored. Retest before applying.'
                 elif action == 'test' and self.trial_hot:
@@ -380,8 +405,7 @@ class Controller(FanTransitions):
                     self.adjust_holds(sample, now)
                     sample['held_minimum'] = [row[0] for row in self.effective]
                 except Exception:
-                    self.approved = self.approved_policy = None
-                    self.custom_trials.clear()
+                    self.clear_session_trials()
                     self.restore()
                     raise
             elif self.quiet:
@@ -389,8 +413,7 @@ class Controller(FanTransitions):
                 try:
                     self.adjust_quiet(sample, now)
                 except Exception as error:
-                    self.approved = self.approved_policy = None
-                    self.custom_trials.clear()
+                    self.clear_session_trials()
                     self.restore()
                     self.trials.invalidate(self.preset)
                     if isinstance(error, ValueError):
@@ -519,8 +542,7 @@ def serve(c, control):
                             c.restore()
                         check(not c.pending, 'Resolve the interrupted session before hiding.')
                         control = False
-                        c.approved = c.approved_policy = None
-                        c.custom_trials.clear()
+                        c.clear_session_trials()
                         c.notice = ''
                         result = c.tick()
                         result['monitor_ready'] = True
@@ -531,6 +553,7 @@ def serve(c, control):
                         raise
                     if c.changed:
                         c.restore()
+                    c.clear_session_trials()
                     result = c.tick()
                     result['notice'] = str(err)
                     result['end_reason'] = 'controller_fault'
