@@ -4,6 +4,7 @@ from gi.repository import Gtk, Adw, GLib, Pango
 
 from plots import draw_series, sample_index, sample_tip
 from version import VERSION
+from session_power import Rules, TARGETS
 
 CSS = b"""
 .gl-body {padding: 14px 22px 18px;}
@@ -347,6 +348,25 @@ class Dashboard:
                     note('Allow the CPU fan to stop after the minimum run and cooldown.'),
                     Gtk.Separator(), self.turbo,
                     note('Affects all apps during Quiet. The previous Turbo setting is restored when Quiet ends.'))
+        rules = app.events.rules
+        self.resume = Gtk.CheckButton(label='Resume the applied profile after sleep', active=rules.resume)
+        self.switch = Gtk.CheckButton(label='Switch profiles when the power source changes', active=rules.switch)
+        self.ac = Gtk.DropDown.new_from_strings(TARGETS)
+        self.battery = Gtk.DropDown.new_from_strings(TARGETS)
+        self.ac.set_selected(TARGETS.index(rules.ac))
+        self.battery.set_selected(TARGETS.index(rules.battery))
+        self.targets = add(box(False, 12), label('AC power'), self.ac, label('Battery'), self.battery)
+        self.targets.set_sensitive(rules.switch)
+        self.power_hint = note('')
+        self.automation = add(box(True, 8, ('card', 'gl-card')), self.resume,
+            note('Restore Automatic before sleep. Keep the authorized session open and check cooling before resuming.'),
+            Gtk.Separator(), self.switch, self.targets,
+            note('Applies only to a running built-in profile. Test each target first except Quiet, which uses the preferences above.'),
+            self.power_hint)
+        for widget in (self.resume, self.switch):
+            widget.connect('toggled', self.change_rules)
+        for widget in (self.ac, self.battery):
+            widget.connect('notify::selected', self.change_rules)
         desktop = box(True, 10, ('card','gl-card'))
         if app.demo:
             desktop.append(note('Login and hardware shortcuts are unavailable in the demo.'))
@@ -357,12 +377,34 @@ class Dashboard:
                 shortcut)
         desktop.append(note('With a tray, closing the window keeps an applied profile and recording active. Ctrl+Q quits.'))
         recovery = add(box(True, 9, ('card','gl-card')),
-                       note('Restore original before sleep or shutdown. If recovery fails, quit and use the recovery command.'),
+                       note('Check Automatic before shutdown. If recovery fails, quit and use the recovery command.'),
                        label('sudo gl63-fans-restore', 'monospace'))
         recovery.get_last_child().set_selectable(True)
         self.preferences = add(box(True, 12), label('Quiet preferences', 'heading'), quiet,
+                               label('Power and sleep', 'heading'), self.automation,
                                label('Desktop', 'heading'), desktop, label('Recovery', 'heading'), recovery)
         return Adw.Clamp(maximum_size=860, tightening_threshold=720, child=self.preferences)
+
+    def change_rules(self, *_):
+        if self.syncing or self.app.demo or not self.app.editable():
+            return
+        try:
+            rules = Rules(self.resume.get_active(), self.switch.get_active(),
+                          TARGETS[self.ac.get_selected()], TARGETS[self.battery.get_selected()])
+            self.app.events.save(rules)
+            self.power_hint.set_text('')
+        except (OSError, ValueError, IndexError):
+            rules = self.app.events.rules
+            self.syncing = True
+            try:
+                self.resume.set_active(rules.resume)
+                self.switch.set_active(rules.switch)
+                self.ac.set_selected(TARGETS.index(rules.ac))
+                self.battery.set_selected(TARGETS.index(rules.battery))
+            finally:
+                self.syncing = False
+            self.power_hint.set_text('Could not save power preferences. Previous choices kept.')
+        self.targets.set_sensitive(rules.switch)
 
     def change_option(self, widget, original):
         if not self.syncing and self.app.editable():
@@ -436,6 +478,9 @@ class Dashboard:
         active = app.active_profile()
         mode = sample.get('active')
         self.quiet_hint.set_visible(bool(mode))
+        self.automation.set_sensitive(not app.demo and app.editable() and not app.drag)
+        if app.demo:
+            self.power_hint.set_text('Power and sleep actions are unavailable in the demo.')
         if sample.get('pending'):
             name = 'Recovery pending'
         elif mode == 'test':

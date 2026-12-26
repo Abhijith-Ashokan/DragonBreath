@@ -25,6 +25,7 @@ from diagnostics import csv_snapshot, write_csv, checked, display
 from tray import Tray
 from run_stats import END_LABELS, IntelPackage, RunHistory
 from sleep_guard import SleepGuard
+from session_power import SessionPower
 from power_status import PowerStatus
 from version import VERSION
 
@@ -58,7 +59,8 @@ class DragonBreath(Adw.Application):
         self.runs=RunHistory(self.demo_config.name if demo else None)
         self.intel=None if demo else IntelPackage()
         self.power=None
-        self.guard=SleepGuard(self.prepare_sleep)
+        self.events=SessionPower(self)
+        self.guard=SleepGuard(self.prepare_sleep,self.events.resume)
         self.requests=collections.deque()
         self.saved_profile=None
         self.custom_limit=False
@@ -618,7 +620,7 @@ class DragonBreath(Adw.Application):
         self.knobs.set_visible(button.get_active())
 
     def editable(self):
-        return not (self.waiting or self.leaving or self.tray_auth or self.handoff
+        return not (self.events.plan or self.waiting or self.leaving or self.tray_auth or self.handoff
                     or self.closing or self.force_exit or (self.sample or {}).get('active'))
 
     def hit(self,x,y):
@@ -737,7 +739,7 @@ class DragonBreath(Adw.Application):
 
     def tray_choices(self):
         s=self.sample or {}
-        if (self.demo or not self.tray_ready or self.closing or self.force_exit or self.leaving
+        if (self.events.plan or self.demo or not self.tray_ready or self.closing or self.force_exit or self.leaving
                 or self.waiting or self.drag or self.handoff or self.tray_prompt
                 or self.tray_auth or s.get('pending')):
             return set()
@@ -866,17 +868,22 @@ class DragonBreath(Adw.Application):
                 not self.control or self.can_hide_applied()):
             self.win.set_visible(False)
 
-    def prepare_sleep(self):
+    def prepare_sleep(self,shutdown=False):
         self.cancel_tray_request()
-        # Drop control privileges after restoration. Never reapply on resume.
+        if self.events.plan:
+            self.disconnect('Power transition interrupted. Check cooling before reapplying.')
+            return
         if self.leaving:
             return
         if not self.control or not self.proc:
             self.guard.release()
             return
+        if not shutdown and self.events.prepare():
+            return
         self.end_control('sleep')
 
     def end_control(self,finish):
+        self.events.switch_source=None
         self.cancel_tray_request()
         self.handoff=None
         self.leaving=finish
@@ -1402,6 +1409,7 @@ class DragonBreath(Adw.Application):
         self.confirm(msg,detail,'Start',lambda:self.command(op))
 
     def launch(self,control):
+        self.events.reset()
         if not self.demo and self.power is None:
             self.power=PowerStatus()
         self.tray_auth=None
@@ -1451,6 +1459,7 @@ class DragonBreath(Adw.Application):
                             'controller_fault' if p.returncode==1 else 'interrupted')
 
     def disconnect(self,msg,reason='interrupted'):
+        self.events.reset()
         self.cancel_tray_request()
         self.handoff=None
         if self.proc:
@@ -1488,6 +1497,8 @@ class DragonBreath(Adw.Application):
         self.sync()
 
     def command(self,op):
+        if self.events.plan and op not in ('park','wake'):
+            return
         if not self.proc or (self.waiting and op!='monitor') or (self.leaving and op!='monitor'):
             return
         if op in ('test','apply','calibrate','boost') and not self.demo and self.control:
@@ -1515,6 +1526,14 @@ class DragonBreath(Adw.Application):
             return
         reply=self.requests.popleft() if self.requests else None
         finish=None
+        if reply=='park':
+            if not self.events.parked(s):
+                return
+            finish='sleep'
+        elif reply=='wake':
+            self.stamps.clear()
+            for series in self.hist+self.temps:
+                series.clear()
         if self.leaving:
             # Queued telemetry or a previous command must never count as a restore.
             if not s.get('monitor_ready'):
@@ -1532,11 +1551,12 @@ class DragonBreath(Adw.Application):
         self.sample=s
         # A queued read can arrive after Apply has been sent but before its reply.
         self.waiting=any(op!='read' for op in self.requests)
-        if not s['active'] and not self.waiting and not self.handoff:
+        if not s['active'] and not self.waiting and not self.handoff and not self.events.plan:
             self.guard.release()
         package=self.intel.read() if self.intel else None
         self.intel_label.set_text('' if package is None else f'Package {package} °C')
         power=self.power.snapshot() if self.power else {}
+        source=power.get('power_source')
         if self.view:
             self.view.telemetry(s, power)
         reason=s.get('end_reason')
@@ -1591,13 +1611,19 @@ class DragonBreath(Adw.Application):
                 self.win.present()
         self.state.set_text(('Demo   /   ' if self.demo else '')+state)
         info=s['notice']
+        if reply in ('test','boost','calibrate','apply') or (reply=='restore' and not self.handoff):
+            self.events.note=''
+        resume_enabled=(s['active']=='apply' and self.events.rules.resume and
+                        self.active_profile() in PROFILES and self.guard.fd is not None)
+        advice=('Stay nearby. Resume checks enabled.' if resume_enabled else
+                'Stay nearby and restore before sleep.')
         if s['active']=='calibrate':
             info='CPU idle test · Keep the laptop awake and idle. The GPU curve stays unchanged.'
         if 'quiet_floor' in s:
-            info=f"CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}.\nStay nearby and restore before sleep."
+            info=f"CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}.\n{advice}"
         if not info:
             if s['active']:
-                info='Stay nearby. Restore original settings before suspend or shutdown.'
+                info=advice
             elif not s['original'] or s['mode']!=core.AUTO or s['boost']:
                 info='Manual control requires the original tables, Automatic mode and Cooler Boost off.'
             elif not (10<=s['cpu']<70 and 10<=s['gpu']<65):
@@ -1608,9 +1634,15 @@ class DragonBreath(Adw.Application):
                 info='Choose a profile. Test Balanced and new fixed curves before applying.'
         if s['active'] and not self.demo and self.guard.fd is None:
             info+=' Sleep safeguard unavailable. Restore manually before sleep.'
+        if self.events.plan:
+            info='Restoring before sleep…' if self.events.plan.stage=='parking' else 'Automatic verified. Waiting for wake checks…'
+        elif self.events.note and not s.get('pending') and not s.get('end_reason'):
+            info+=('\n'+self.events.note)
         self.message.set_text(s.get('warning') or info)
         self.refresh()
-        if finish=='exit' or self.force_exit:
+        if reply=='wake':
+            self.events.awake(s,source)
+        elif finish=='exit' or self.force_exit:
             self.quit_app()
         elif finish=='hide':
             self.minimize()
@@ -1640,18 +1672,24 @@ class DragonBreath(Adw.Application):
             if reply=='restore':
                 target,op=self.handoff
                 self.handoff=None
-                if s.get('restored_application'):
+                if self.events.confirm_switch(source,target) and s.get('restored_application'):
                     self.start_target(target,op)
                 else:
                     self.return_to_tray=False
                 self.refresh()
             elif s['active']!='apply' or s.get('warning'):
+                self.events.switch_source=None
                 self.handoff=None
                 self.return_to_tray=False
             if not self.handoff and not self.waiting and not s['active']:
                 self.guard.release()
 
+        elif not finish:
+            self.events.observe(source,reply)
+
     def poll(self):
+        if self.events.plan and self.events.plan.stage in ('parked','settling'):
+            return not self.closing
         if self.proc and self.sample and not self.waiting:
             self.command('read')
         if self.proc and self.sample and time.monotonic()-self.last>5:
@@ -1666,6 +1704,11 @@ class DragonBreath(Adw.Application):
             if self.force_exit:
                 self.leaving='exit'
             return True
+        if self.events.plan:
+            # Closing the pipe cancels the parked session and any delayed wake.
+            self.events.reset()
+            self.control=False
+            self.force_exit=True
         hide=self.tray_ready and not self.force_exit and not self.demo
         if hide and self.can_hide_applied():
             self.minimize()

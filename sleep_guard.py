@@ -8,7 +8,8 @@ PATH = '/org/freedesktop/login1'
 
 
 class SleepGuard:
-    def __init__(self, prepare):
+    def __init__(self, prepare, wake=None):
+        self.wake = wake
         self.prepare = prepare
         self.fd = None
         self.bus = None
@@ -35,13 +36,22 @@ class SleepGuard:
             return False
 
     def signal(self, bus, sender, path, interface, name, parameters, *_):
-        if self.fd is not None and parameters.unpack()[0]:
+        preparing = parameters.unpack()[0]
+        if self.wake and name == 'PrepareForShutdown' and preparing:
+            self.prepare(shutdown=True)
+        elif self.wake and name == 'PrepareForSleep' and not preparing:
+            self.wake()
+        elif preparing and self.fd is not None:
             self.prepare()
 
     def release(self):
         for sub in self.subscriptions:
             self.bus.signal_unsubscribe(sub)
         self.subscriptions.clear()
+        self.drop_delay()
+
+    def drop_delay(self):
+        """Keep listening for the matching resume signal."""
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None

@@ -1,0 +1,270 @@
+"""Simulate sleep, charger changes and loss of authorization without hardware."""
+import json
+import unittest
+from unittest.mock import patch, MagicMock
+
+import controller as core
+from demo import Dummy, SimTurbo
+import test_close
+import test_switching
+
+if test_close.gi:
+    from session_power import Rules, SourceChange
+
+
+class HelperPowerTests(unittest.TestCase):
+    def setUp(self):
+        self.ec = Dummy()
+        self.turbo = SimTurbo()
+        self.c = core.Controller(self.ec, turbo=self.turbo)
+        self.quiet = dict(op='apply', policy='quiet-stop', cpu=core.QUIET_CPU,
+                          gpu=core.GPU, disable_turbo=True)
+        self.c.request(self.quiet, True)
+
+    def test_park_restores_turbo_then_wake_is_read_only(self):
+        self.assertFalse(self.turbo.enabled())
+        result = core.park(self.c, True)
+        self.assertTrue(result['parked'] and result['original'])
+        self.assertEqual(self.ec.mem[core.MODE], core.AUTO)
+        self.assertTrue(self.turbo.enabled())
+        self.assertIsNone(self.ec.saved())
+        writes = self.ec.log[:]
+        self.assertTrue(core.wake(self.c)['awake'])
+        self.assertEqual(self.ec.log, writes)
+        self.assertFalse(self.c.changed)
+
+    def test_no_trial_monitor_or_unapproved_resume(self):
+        with self.assertRaises(ValueError):
+            core.park(self.c, False)
+        self.c.active = 'test'
+        with self.assertRaises(ValueError):
+            core.park(self.c, True)
+        self.c.active = 'apply'
+        for profile in (core.profiles.CUSTOM, core.profiles.BALANCED):
+            self.c.profile = profile
+            with self.assertRaises(ValueError):
+                core.park(self.c, True)
+
+    def test_bad_wake_state_never_writes(self):
+        core.park(self.c, True)
+        writes = self.ec.log[:]
+        for addr, value in ((0xa0, 0), (core.MODE, core.ADV), (core.BOOST, 128),
+                            (0x68, 70), (0x80, 65), (0x72, 40), (0xcd, 1)):
+            with self.subTest(addr=addr):
+                old = self.ec.mem[addr]
+                self.ec.mem[addr] = value
+                with self.assertRaises(ValueError):
+                    core.wake(self.c)
+                self.ec.mem[addr] = old
+        self.assertEqual(writes, self.ec.log)
+
+    def serve(self, second, gap=3600, awake=4):
+        times = [1., 1.]
+        replies = []
+
+        def send(_, data):
+            replies.append(json.loads(data))
+            if len(replies) == 1:
+                times[0] += gap + awake
+                times[1] += awake
+            return len(data)
+
+        with patch.object(core.os, 'set_blocking'), patch.object(core.select, 'select', return_value=([0],[],[])), \
+             patch.object(core.os, 'write', side_effect=send), patch.object(core, 'clock', side_effect=lambda:times[0]), \
+             patch.object(core.time, 'monotonic', side_effect=lambda:times[1]), \
+             patch.object(core.os, 'read', side_effect=[b'{"op":"park"}\n', second, b'']):
+            core.serve(self.c, True)
+        return replies
+
+    def test_paired_wake_survives_suspend_gap(self):
+        park, wake = self.serve(b'{"op":"wake"}\n')
+        self.assertTrue(park['parked'] and wake['awake'])
+        self.assertFalse(self.c.changed)
+
+    def test_expired_session(self):
+        self.assertEqual(len(self.serve(b'{"op":"wake"}\n', awake=31)), 1)
+        self.assertFalse(self.c.changed)
+
+    def test_aborted_sleep(self):
+        with self.assertRaisesRegex(ValueError, 'matching suspend'):
+            self.serve(b'{"op":"wake"}\n', gap=0)
+        self.assertFalse(self.c.changed)
+
+    def test_no_queued_actions(self):
+        with self.assertRaisesRegex(ValueError, 'matching suspend'):
+            self.serve(b'{"op":"wake"}\n{"op":"boost"}\n')
+        self.assertFalse(self.c.changed)
+
+
+@unittest.skipUnless(test_close.gi, 'Needs PyGObject')
+class PowerEventsTests(unittest.TestCase):
+    setUp = test_switching.SwitchTests.setUp
+    commands = test_switching.SwitchTests.commands
+
+    def test_choices_default_off_and_corruption(self):
+        events = self.a.events
+        self.assertFalse(events.rules.switch or events.rules.resume)
+        options = Rules(True, True, 'Steady', 'Keep current')
+        events.save(options)
+        self.assertEqual(Rules.load(events.path), options)
+        for obj in (dict(resume=1), dict(switch='yes'), dict(ac='Custom'),
+                    dict(battery='Cooler Boost'), dict(extra=0)):
+            events.path.write_text(json.dumps({**vars(options), **obj}))
+            self.assertEqual(Rules.load(events.path), Rules())
+
+    def test_unstable_and_unknown_power(self):
+        edge = SourceChange()
+        values = ['AC', 'Battery', 'AC', 'Battery', None, 'Battery',
+                  'AC', 'AC', 'AC', 'AC', 'AC']
+        self.assertEqual([i for i, v in enumerate(values) if edge.observe(v, i)], [9])
+
+    def source(self, name):
+        self.a.power = MagicMock()
+        self.a.power.snapshot.return_value = dict(power_source=name)
+
+    def to_ac(self, validated=True):
+        a = self.a
+        a.events.rules = Rules(switch=True)
+        self.source('Battery')
+        a.receive(a.proc, self.quiet)
+        self.source('AC')
+        sample = dict(self.quiet, validated=['Balanced'] if validated else [])
+        a.receive(a.proc, sample)
+        self.assertEqual(self.commands(), [])
+        a.events.edge.since -= 3
+        a.receive(a.proc, sample)
+
+    def test_source_change_verifies_restoration_first(self):
+        self.to_ac()
+        a = self.a
+        self.assertEqual(self.commands(), [dict(op='restore')])
+        a.receive(a.proc, dict(self.auto, validated=['Balanced']))
+        self.assertEqual(self.commands()[-1]['preset'], 'Balanced')
+        self.assertEqual(self.commands()[-1]['op'], 'apply')
+
+    def test_no_automatic_trials(self):
+        self.to_ac(False)
+        self.assertEqual(self.commands(), [])
+        self.assertIn('skipped', self.a.events.note)
+
+    def test_source_changed_during_restore(self):
+        self.to_ac()
+        self.source('Battery')
+        self.a.receive(self.a.proc, dict(self.auto, validated=['Balanced']))
+        self.assertEqual(self.commands(), [dict(op='restore')])
+
+    def test_never_take_over_user_preview(self):
+        self.a.preview = 'Performance'
+        self.to_ac()
+        self.assertEqual(self.commands(), [])
+
+    def park(self):
+        a = self.a
+        a.events.rules = Rules(resume=True)
+        a.command('read')
+        a.prepare_sleep()
+        self.assertEqual(self.commands()[-1]['op'], 'park')
+        a.receive(a.proc, self.quiet)
+        a.guard.drop_delay.assert_not_called()
+        a.receive(a.proc, dict(self.auto, parked=True))
+        a.guard.drop_delay.assert_called_once()
+        self.assertFalse(a.tray_choices())
+        self.assertEqual(a.runs.completed[0].end_reason, 'sleep')
+        a.poll()
+        self.assertEqual(len(self.commands()), 2)
+
+    def settle(self):
+        with patch('session_power.GLib.timeout_add') as later:
+            self.a.events.resume()
+            _, callback, plan = later.call_args.args
+            return lambda: callback(plan)
+
+    def test_resume_and_new_run(self):
+        self.park()
+        a = self.a
+        self.settle()()
+        self.assertEqual(self.commands()[-1]['op'], 'wake')
+        a.receive(a.proc, dict(self.auto, awake=True))
+        self.assertEqual(self.commands()[-1]['policy'], 'quiet-stop')
+        self.assertTrue(self.commands()[-1]['disable_turbo'])
+        self.assertEqual(len(a.stamps), 1)
+        a.receive(a.proc, self.quiet)
+        self.assertIsNotNone(a.runs.current)
+
+    def test_power_change_during_sleep(self):
+        self.source('Battery')
+        self.park()
+        a = self.a
+        a.events.rules = Rules(True, True)
+        self.source('AC')
+        self.settle()()
+        a.receive(a.proc, dict(self.auto, awake=True, validated=['Balanced']))
+        self.assertEqual(self.commands()[-1]['preset'], 'Balanced')
+
+    def test_late_upower_update_waits_for_stable_reading(self):
+        self.source('AC')
+        self.park()
+        a = self.a
+        a.events.rules = Rules(True, True)
+        callback = self.settle()
+        self.source('Battery')
+        self.assertTrue(callback())
+        self.assertEqual(self.commands()[-1]['op'], 'park')
+        self.assertFalse(callback())
+        self.assertEqual(self.commands()[-1]['op'], 'wake')
+
+    def test_reject_unvalidated_target_on_wake(self):
+        self.source('Battery')
+        self.park()
+        a = self.a
+        a.events.rules = Rules(True, True)
+        self.source('AC')
+        self.settle()()
+        a.receive(a.proc, dict(self.auto, awake=True))
+        self.assertEqual(self.commands()[-1]['op'], 'monitor')
+        self.assertIsNone(a.events.plan)
+
+    def test_never_resume_boost_or_trial(self):
+        a = self.a
+        a.events.rules = Rules(True, True)
+        for action in ('test', 'boost', 'calibrate'):
+            a.sample = dict(self.quiet, active=action)
+            self.assertFalse(a.events.prepare())
+        self.assertEqual(self.commands(), [])
+
+    def test_guard_drops_delay_but_keeps_wake_subscription(self):
+        from sleep_guard import SleepGuard, Gio, GLib
+        guard = SleepGuard(MagicMock(), MagicMock())
+        with patch.object(Gio, 'bus_get_sync') as connect:
+            bus = connect.return_value
+            fds = Gio.UnixFDList.new()
+            fds.append(0)
+            bus.call_with_unix_fd_list_sync.return_value = (GLib.Variant('(h)', (0,)), fds)
+            self.assertTrue(guard.acquire())
+            guard.drop_delay()
+            bus.signal_unsubscribe.assert_not_called()
+            for signal in ('PrepareForShutdown', 'PrepareForSleep'):
+                guard.signal(bus, None, None, None, signal, GLib.Variant('(b)', (False,)))
+            guard.wake.assert_called_once()
+            guard.release()
+            self.assertEqual(bus.signal_unsubscribe.call_count, 2)
+
+    def test_quit_cancels_pending_wake(self):
+        self.park()
+        late = self.settle()
+        self.a.close_window()
+        late()
+        self.assertEqual(len(self.commands()), 2)
+
+    def test_shutdown_only_restores(self):
+        a = self.a
+        a.events.rules = Rules(True, True)
+        a.prepare_sleep(shutdown=True)
+        self.assertEqual(self.commands(), [dict(op='monitor')])
+
+    def test_failed_inhibitor(self):
+        self.park()
+        self.a.guard.acquire.return_value = False
+        self.a.events.resume()
+        self.assertFalse(self.a.control)
+        self.assertIsNone(self.a.events.plan)

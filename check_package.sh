@@ -15,7 +15,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dpkg-deb -x "$pkg" "$stage"
 app="$stage/usr/lib/gl63-fans"
-for file in dashboard.py controller.py demo.py dragonbreath.py version.py gl63_control/*.py; do
+for file in dashboard.py controller.py demo.py dragonbreath.py session_power.py sleep_guard.py version.py gl63_control/*.py; do
     cmp "$file" "$app/$file"
 done
 for image in dashboard fan-control history settings compact; do

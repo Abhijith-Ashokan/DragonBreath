@@ -2,7 +2,7 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.5.0 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.5.1 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
@@ -11,7 +11,16 @@ Watch the CPU and GPU fans independently, see when they stop, and test a profile
 
 [Install on Ubuntu](#install-on-ubuntu) · [Try the demo](#run-without-installing) · [Choose a profile](#choose-a-fan-profile) · [Recovery](#manual-control-and-recovery)
 
-## New in v0.5.0
+## New in v0.5.1
+
+**Settings → Power and sleep** adds two independent options. Both start off. Enable them before applying a built-in profile.
+
+- **Resume after sleep** restores Automatic first, then checks the controller and readings after wake before starting a new run. The same authorized helper stays open during sleep.
+- **Switch on power changes** lets you choose a profile for AC and battery. The initial choices are Balanced on AC and Quiet on battery. A manual selection stays active until a sustained change. Untested targets are skipped.
+
+[Power and sleep details](docs/guide.md#power-and-sleep) · No changes to fan curves, trial requirements or Ubuntu power profiles.
+
+## Changes in v0.5.0
 
 **Balanced** keeps the CPU fan spinning at a low speed for coding and everyday work. It uses continuous Quiet’s startup and adaptive cooling, leaves the system Turbo Boost setting alone and keeps the original GPU curve. Choose **Fan control → Balanced → Test 90 s** at idle. After the test returns to Automatic, check the readings before applying. Balanced is also available from the tray.
 
@@ -149,7 +158,7 @@ When a hold is active, Quiet with fan stop shows the threshold and the time rema
 
 - The CPU and GPU cards show the lowest and highest temperatures and RPM sampled during the current run. **☰ → Run history** lists up to 50 completed runs on this computer. Each trial and each applied session gets a separate entry.
 - **×** and **To tray** keep an applied profile running when a tray host is available. The tray menu shows the active mode and live readings. Stay nearby and use **Restore original** or **Quit DragonBreath** to end control.
-- DragonBreath requests a short delay from logind to attempt restoration before sleep or shutdown. Restore manually first whenever possible. The app does not reapply a profile on wake.
+- DragonBreath requests a short delay from logind to attempt restoration before sleep or shutdown. By default it drops control access. Optional resume only applies to eligible built-ins after sleep. Always verify Automatic before shutdown.
 - Find the installed version under **☰ → About DragonBreath**. The app uses the newer Libadwaita dialogs when available.
 
 ## Calibrate the CPU fan at idle
@@ -214,7 +223,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.5.0_all.deb
+sudo apt install ./gl63-fans_0.5.1_all.deb
 dragonbreath --demo
 ```
 

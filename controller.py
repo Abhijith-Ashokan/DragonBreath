@@ -489,14 +489,50 @@ class Controller:
                 raise ValueError('Unknown command.')
         return self.tick()
 
+
+def automatic_sample(c):
+    sample = c.tick()
+    check(not c.changed and not sample['active'] and not sample['pending']
+          and sample['original'] and sample['mode'] == AUTO and not sample['boost'],
+          'Automatic cooling could not be verified.')
+    return sample
+
+
+def park(c, control):
+    check(control and c.active == 'apply' and c.changed and
+          (c.profile.direct or c.profile.name in c.trials.passed),
+          'Only an applied built-in profile can resume.')
+    c.restore()
+    c.approved = c.approved_policy = None
+    return dict(automatic_sample(c), parked=True)
+
+
+def wake(c):
+    if isinstance(c.io, Hardware):
+        check_machine()
+    c.io.verify_gate()
+    c.board.verify()
+    check(c.io.saved() is None, 'Recovery required after wake.')
+    sample = automatic_sample(c)
+    check(10 <= sample['cpu'] < 70 and 10 <= sample['gpu'] < 65 and
+          all(checked(sample[key])[0] is not None for key in ('cpu_periods', 'gpu_periods')),
+          'Wake readings are not ready for control.')
+    return dict(sample, awake=True)
+
+
 def serve(c, control):
     # The GUI polls. Never hold a custom mode if its pipe closes or it stalls.
     os.set_blocking(1, False)
     last = clock()
     buf = b''
+    parked_at = None
     try:
         while True:
-            if not select.select([0], [], [], 4)[0] or clock()-last > 5:
+            # Only a verified, restored session can wait across a suspend gap.
+            timeout = 4 if parked_at is None else 30 - (time.monotonic() - parked_at)
+            if timeout <= 0 or not select.select([0], [], [], timeout)[0]:
+                return
+            if parked_at is None and clock()-last > 5:
                 return
             data = os.read(0, 1024)
             if not data:
@@ -505,11 +541,23 @@ def serve(c, control):
             check(len(buf) <= 2048, 'Too much input.')
             while b'\n' in buf:
                 raw, buf = buf.split(b'\n', 1)
-                check(clock()-last <= 5, 'GUI timed out.')
-                last = clock()
+                now = clock()
+                if parked_at is None:
+                    check(now-last <= 5, 'GUI timed out.')
                 try:
                     cmd = json.loads(raw)
-                    if cmd['op'] == 'monitor':
+                    if parked_at is not None:
+                        elapsed = time.monotonic() - parked_at
+                        check(cmd == {'op': 'wake'} and not buf and elapsed < 30
+                              and now-last-elapsed >= 0.2, 'No matching suspend and wake.')
+                        result = wake(c)
+                        parked_at = None
+                    elif cmd['op'] == 'park':
+                        check(not buf, 'Commands queued during suspend.')
+                        result = park(c, control)
+                        parked_at = time.monotonic()
+                        now = clock()
+                    elif cmd['op'] == 'monitor':
                         # One-way privilege reduction. Only undo this session's changes.
                         if c.changed:
                             c.restore()
@@ -522,6 +570,8 @@ def serve(c, control):
                     else:
                         result = c.request(cmd, control)
                 except (ValueError, TypeError, KeyError) as err:
+                    if parked_at is not None:
+                        raise
                     if c.changed:
                         c.restore()
                     result = c.tick()
@@ -529,6 +579,7 @@ def serve(c, control):
                     result['end_reason'] = 'controller_fault'
                     if isinstance(err, TransitionFault):
                         result['fault_sample'] = err.sample
+                last = now
                 if c.power is not None:
                     result['watts'] = c.power.read(c.now())
                 msg = json.dumps(result).encode()+b'\n'

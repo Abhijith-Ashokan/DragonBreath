@@ -71,6 +71,11 @@ class LayoutCheck(Capture):
         yield
         print('Settings width', view.preferences.get_width(), flush=True)
         assert 700 <= view.preferences.get_width() <= 860
+        assert not view.automation.get_sensitive()  # Demo never enables real power actions.
+        assert not view.resume.get_active() and not view.switch.get_active()
+        assert view.ac.get_selected_item().get_string() == 'Balanced'
+        assert view.battery.get_selected_item().get_string() == 'Quiet'
+        assert view.targets.get_width() <= view.preferences.get_width()
         view.toggle_size()
         yield
         print('Compact dimensions', self.win.get_width(), self.win.get_height(), flush=True)
