@@ -1,5 +1,10 @@
 # DragonBreath release history
 
+## v0.6.3
+
+- Keep tested custom curves available when the idle helper refuses a command, including a temperature rise during calibration checks or unavailable Turbo control before a retest.
+- Clear session approvals on a failed write even if the helper has already restored Automatic. An actual calibration still clears approvals.
+
 ## v0.6.2
 
 - Count high temperatures measured during fan transitions when deciding whether a trial passed. Older Balanced approvals require a fresh 90-second test.

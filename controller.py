@@ -228,7 +228,6 @@ class Controller(FanTransitions):
         if action == 'calibrate':
             check(set(cmd) == ({'op', 'fan'} if gpu_cal else {'op'}), 'Calibration uses the built-in sequence only.')
             check(sample['cpu'] < 45 and sample['gpu'] < 45, 'Calibration requires both chips below 45 °C.')
-            self.clear_session_trials()
             seq = (profiles.gpu_calibration_curve(profiles.GPU_STEPS[0]) if gpu_cal
                    else calibration_curve(CAL_STEPS[0]))
         elif action == 'boost':
@@ -242,12 +241,7 @@ class Controller(FanTransitions):
                           profiles.custom_key(seq, policy, holds) in self.custom_trials)
                 check(tested, 'Test this exact profile first.')
             elif action == 'test':
-                self.approved = self.approved_policy = None
                 self.trials.invalidate(preset)
-                if profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED):
-                    key = profiles.custom_key(seq, policy, holds)
-                    if key in self.custom_trials:
-                        self.custom_trials.remove(key)
         quiet = QuietPolicy() if policy in ('quiet', 'balanced') else None
         effective = seq
         if policy == 'quiet-stop':
@@ -266,11 +260,20 @@ class Controller(FanTransitions):
             check(enabled is not None, 'Intel Turbo Boost unavailable. Uncheck Disable Turbo Boost and retry.')
             if enabled:
                 self.turbo_boot = self.turbo.boot_id()
+        # Only a trial that passed the entry checks supersedes a
+        # session approval. A refused command has changed no settings.
+        if action == 'test':
+            self.approved = self.approved_policy = None
+            if profile in (profiles.CUSTOM, profiles.CUSTOM_LIMITED):
+                key = profiles.custom_key(seq, policy, holds)
+                if key in self.custom_trials:
+                    self.custom_trials.remove(key)
         self.calibration = None
         if action == 'calibrate':
             record = (dict(kind='gpu-calibration', cpu=seq[0], gpu=seq[1], policy='fixed')
                       if gpu_cal else dict(kind=action, speed=CAL_STEPS[0]))
             self.prepare_calibration(record)
+            self.clear_session_trials()
         else:
             fields = {'preset':preset} if preset else {}
             recovery.save_profile(self.io, self.turbo_boot, kind=action,
@@ -307,6 +310,8 @@ class Controller(FanTransitions):
             self.pending = False
             self.notice = ''
         except Exception:
+            # Restoration resets changed before the error reaches serve().
+            self.clear_session_trials()
             self.restore()
             raise
 
@@ -552,8 +557,8 @@ def serve(c, control):
                     if parked_at is not None:
                         raise
                     if c.changed:
+                        c.clear_session_trials()
                         c.restore()
-                    c.clear_session_trials()
                     result = c.tick()
                     result['notice'] = str(err)
                     result['end_reason'] = 'controller_fault'

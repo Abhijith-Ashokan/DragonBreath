@@ -37,7 +37,7 @@ Both chip temperatures must remain valid and below 50 °C. The helper allows up 
 
 For both fans, the helper saves a recovery record before the first change. It then verifies the hardware, write access, original curves, Automatic mode, Cooler Boost off and both temperatures below 45 °C again. If the save and checks take more than three seconds or any check fails, calibration stops before the first fan write.
 
-Calibration clears session-only approval. Validated built-in results remain available. Calibration cannot change the built-in Quiet settings or the original curves.
+Starting calibration clears session-only approvals. If the laptop warms up and the helper refuses calibration before it starts, existing approvals remain available. Validated built-in results remain available. Calibration cannot change the built-in Quiet settings or the original curves.
 
 ## GPU fan calibration
 
@@ -214,7 +214,7 @@ A manual application sets a new baseline. A preview or an open switch prompt pre
 
 A change or loss of a monitored power signal cancels the pending switch immediately. So do a manual profile preview or switch request, loss of eligibility, a fault, restoration or sleep. A later stable power change can start a new switch. Resume uses its own checks.
 
-For **saved custom profiles**, test each combination of curves and Turbo setting before enabling it in a run. The same helper remembers up to 40 exact combinations in memory. A new test revokes the matching result until it succeeds. Calibration, a control fault (including a Turbo conflict during a trial) or ending control clears these approvals. A saved name alone cannot authorize a curve. Check each saved target again after restarting DragonBreath.
+For **saved custom profiles**, test each combination of curves and Turbo setting before enabling it in a run. The same helper remembers up to 40 exact combinations in memory. Starting a new test revokes the matching result until it succeeds. A request refused while idle, before the test starts, keeps the previous result. Starting calibration, a control fault (including a failed write or a Turbo conflict during a trial) or ending control clears these approvals. A saved name alone cannot authorize a curve. Check each saved target again after restarting DragonBreath.
 
 On wake the same priority applies to changes during sleep. Missing or unstable readings for an enabled power rule, deleted curves or an ineligible target can prevent reapplication. These features have simulator coverage. Physical sleep and charger transitions still need verification on the GL63 8RC.
 
@@ -338,4 +338,4 @@ A failed Quiet transition records a specific known reason in Fan events. Unrecog
 
 Run `/usr/bin/python3 -m unittest -q` and `./check_package.sh` from the repository root. The latter builds and extracts the package in a temporary directory, checks installed files and exercises the packaged simulator. It never requests live control.
 
-A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.6.2_all.deb.sha256`, adjusting the version for other releases.
+A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.6.3_all.deb.sha256`, adjusting the version for other releases.
