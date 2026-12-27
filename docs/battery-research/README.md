@@ -1,6 +1,6 @@
 # Can the MSI GL63 8RC hold the battery at 70–80% on AC?
 
-**Decision as of 27 December 2026 · Research only.** Keep battery writes out of DragonBreath. The likely charger supports inhibition, but the tested laptop exposes no verified way for Linux to request it, confirm the result and restore normal charging after a failure. The firmware tests below stop before bus delivery. They cannot establish that the laptop would stay on AC with its battery idle.
+**Shelved on 27 December 2026.** DragonBreath cannot reliably confirm that a charger response belongs to its request or restore charging after a failure. Keep charging control disabled. Start with the [final findings and restart criteria](HANDOFF.md) before repeating any experiments.
 
 This investigation covers the GL63 8RC, board MS-16P6, EC firmware `16P6EMS1.104` and DragonBreath v0.6.3. It changes no fan profiles, privileged helper, recovery command, startup service or package dependencies. The fan recovery command cannot restore battery settings.
 
@@ -45,7 +45,7 @@ The firmware compares two percentage fields initialized to 10 and 5 against rema
 
 The MSI release notes list MS-16P6, version 16P6EMS1.104, 6 July 2018 and an AC protection adjustment. The 131,072-byte image contains the expected version and ENE Haru string. The byte sum modulo 65,536 is `EA8C`, matching the release notes. The partial decoder uses 8051-compatible instructions and banked code.
 
-A [third-party schematic listing](https://dr-bios.com/threads/msi-gl63-8rc-ms-16p61-ms-16p6-ms-17c6-ms-17c61-schematic.51753/) names BQ24780. The actual schematic, board revision, fitted chip suffix and bus wiring remain unverified. The command set agrees with [TI BQ24780S tables 4–5](https://www.ti.com/lit/ds/symlink/bq24780s.pdf), including charge options, current, voltage and input limits. We use that chip as a model. Its LEARN function and charge inhibition serve different purposes.
+The [MS-16P61 Rev 10 schematic copy](https://www.scribd.com/document/1002606026/MS-16P6-MS-17C6) identifies PU3 as BQ24780SRUYR on sheet 43. The fitted chip and board revision remain unverified. [TI BQ24780S tables 4–5](https://www.ti.com/lit/ds/symlink/bq24780s.pdf) distinguish LEARN from charge inhibition. The [handoff](HANDOFF.md) covers the bus wiring, S4 flag and limits of readback.
 
 The following are **file offsets in the verified image**, not live device addresses. Names describe inferred roles. The charging bank maps CPU address 0x4000 to file offset 0x1C000.
 
