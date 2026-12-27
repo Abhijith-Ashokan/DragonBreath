@@ -204,6 +204,10 @@ dbus-run-session -- /usr/bin/python3 check_tray.py
 
 The flow test uses stand-in widgets. The tray integration test needs a working session bus. The final command regenerates the two curve previews.
 
+## Battery charging research
+
+DragonBreath does not control battery charging. The [GL63 8RC research notes](docs/battery-research/README.md) in the source repository cover the proposed 70–80% range, offline firmware tests and unresolved recovery questions. The Debian package excludes the research tools.
+
 ## Technical references
 
 - [Linux coretemp documentation](https://docs.kernel.org/hwmon/coretemp.html)
