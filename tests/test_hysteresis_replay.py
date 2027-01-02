@@ -108,7 +108,11 @@ class ExtendedTests(unittest.TestCase):
     def test_candidate_returns(self):
         self.assertEqual(fan_step(47, 48, 31), 40)
         self.assertEqual(fan_step(47, 48, 31, (40, 47, 54)), 47)
-        self.assertEqual(fan_step(54, 56, 47), 54)
+        self.assertEqual(fan_step(47, 49, 31), 40)
+        self.assertEqual(fan_step(47, 50, 31), 47)
+        self.assertEqual(fan_step(54, 57, 47), 54)
+        self.assertEqual(fan_step(54, 56, 47), 47)
+        self.assertEqual(fan_step(54, 56, 47, (40, 48, 55)), 54)
         self.assertEqual(fan_step(54, 55, 47), 47)
         for args in [(40, 71, 31), (61, 50, 31), (31, 46, 25),
                      (40, 51, 31, (40, 40, 55)), (40, 51, 31, (40, 57, 58))]:
