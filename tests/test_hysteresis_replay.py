@@ -3,7 +3,7 @@ import io
 import unittest
 from dataclasses import replace
 
-from replay_hysteresis import FIELDS, Reading, read_csv, replay, step
+from replay_hysteresis import FIELDS, Reading, StepStudy, fan_step, read_csv, replay, step
 
 
 def point(i, temp, output, floor=31):
@@ -85,6 +85,88 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(replay(rows).errors, 0)
         self.assertEqual(replay(rows, down=41).errors, 35)
         self.assertEqual(replay(rows, down=39).errors, 1)
+
+
+class ExtendedTests(unittest.TestCase):
+    def test_one_visible_step_at_a_time(self):
+        self.assertEqual(fan_step(31, 57, 31), 40)
+        self.assertEqual(fan_step(40, 56, 31), 40)
+        self.assertEqual(fan_step(40, 57, 31), 47)
+        self.assertEqual(fan_step(47, 63, 31), 47)
+        self.assertEqual(fan_step(47, 64, 31), 54)
+        self.assertEqual(fan_step(54, 40, 31), 47)
+        self.assertEqual(fan_step(47, 40, 31), 40)
+
+    def test_floor_and_zero(self):
+        self.assertEqual(fan_step(0, 50, 0), 40)
+        self.assertEqual(fan_step(40, 40, 0), 0)
+        self.assertEqual(fan_step(40, 41, 0), 40)
+        self.assertEqual(fan_step(40, 40, 31), 31)
+        self.assertEqual(fan_step(47, 46, 47), 47)
+        self.assertEqual(fan_step(31, 64, 54), 54)
+
+    def test_candidate_returns(self):
+        self.assertEqual(fan_step(47, 48, 31), 40)
+        self.assertEqual(fan_step(47, 48, 31, (40, 47, 54)), 47)
+        self.assertEqual(fan_step(54, 56, 47), 54)
+        self.assertEqual(fan_step(54, 55, 47), 47)
+        for args in [(40, 71, 31), (61, 50, 31), (31, 46, 25),
+                     (40, 51, 31, (40, 40, 55)), (40, 51, 31, (40, 57, 58))]:
+            self.assertRaises(ValueError, fan_step, *args)
+
+    def test_return_interval_ignores_floor_masked_holds(self):
+        study = StepStudy('apply')
+        for temp, result, floor in [(46, 40, 31), (48, 40, 40), (51, 47, 40), (41, 47, 47)]:
+            study.add([point(1, 52, 47, floor), point(2, temp, 47, floor),
+                       point(3, 45, result, floor)])
+        self.assertEqual(study.boundaries[47].compatible(), '48..50 C')
+        self.assertEqual(study.boundaries[54].compatible(), 'insufficient evidence')
+        self.assertEqual(study.groups['steady'].changes, 2)
+        self.assertEqual(study.transitions['steady', 47, 40], 2)
+        study.add([point(1, 52, 47), point(2, 48, 47), point(3, 45, 47)])
+        self.assertEqual(study.boundaries[47].compatible(), 'no consistent threshold')
+
+    def test_steady_requires_three_floors_and_no_pending_increase(self):
+        study = StepStudy('apply')
+        study.add([point(1, 31, 0, 40), point(2, 31, 0, 40),
+                   point(3, 31, 40, 40), point(4, 31, 40), point(5, 31, 31)])
+        self.assertEqual(study.groups['start'].errors, 1)
+        self.assertEqual(study.groups['pending'].changes, 1)
+        self.assertEqual(study.groups['changed'].pairs, 2)
+        self.assertEqual(study.groups['steady'].pairs, 0)
+        self.assertEqual(study.boundaries[40].drops, 0)
+
+    def test_target_floor_cannot_change_prediction(self):
+        study = StepStudy('apply')
+        study.add([point(1, 51, 40), point(2, 57, 40), point(3, 55, 47, 54)])
+        self.assertEqual(study.groups['changed'].changes, 1)
+        self.assertEqual(study.groups['changed'].errors, 0)
+
+    def test_timed_test_kept_separate(self):
+        rows = [replace(point(i, t, v, 47), session=('x', 'test', 'Balanced'))
+                for i, (t, v) in enumerate([(60, 47), (64, 47), (57, 54),
+                                           (49, 54), (48, 47)], 1)]
+        study = StepStudy('test')
+        study.add(rows)
+        self.assertEqual(study.groups['steady'].changes, 2)
+        self.assertEqual(study.boundaries[54].compatible(), '49..56 C')
+        self.assertEqual(replay(rows).pairs, 0)
+
+    def test_gap_and_recursive_errors(self):
+        study = StepStudy('apply')
+        study.add([point(1, 43, 31), point(2, 43, 40), point(3, 43, 40),
+                   point(5, 43, 40), point(6, 43, 40), point(7, 43, 40)])
+        self.assertEqual(study.skipped, 1)
+        self.assertEqual(study.groups['steady'].recursive_errors, 1)
+        self.assertEqual(study.groups['steady'].errors, 0)
+        self.assertEqual(study.groups['start'].errors, 1)
+
+    def test_unexpected_target_counts_before_reset(self):
+        study = StepStudy('apply')
+        study.add([point(1, 63, 47), point(2, 64, 47), point(3, 71, 61),
+                   point(4, 55, 54)])
+        self.assertEqual(study.groups['steady'].change_errors, 1)
+        self.assertEqual(study.skipped, 1)
 
 
 if __name__ == '__main__':
