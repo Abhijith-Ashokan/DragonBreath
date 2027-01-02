@@ -126,8 +126,9 @@ and could increase cycling. These numbers are not proposed settings.
 ## Can the original margin be recovered?
 
 **The laptop's read-only check returned 10, 8, 8, 8, 8, 8 at 0x7A–0x7F.**
-This establishes the six values at one instant. All changes described
-below occurred in Python dictionaries. No physical write was attempted.
+This establishes the six values at one instant. The verifier below changes only
+simulated memory. A [separate hardware check](#one-shot-hardware-check)
+tested temporary readback and explicit restoration.
 
 The [recovery verifier](../verify_margin_recovery.py) checks this exact
 image. Run it with an independently obtained archive as above.
@@ -220,13 +221,10 @@ speeds by temperature range. It does not establish a supported margin
 control. The [hardware layer](../gl63_control/hardware.py) excludes
 these margins from writes. Keep the existing allowlist intact.
 
-No test established physical write acceptance, persistence, behaviour
-through sleep or power loss, or recovery after interruption. A future
-trial would need to identify the exact baseline, record recovery state
-before any change, verify the original bytes after restoration and
-handle process interruption or unexpected table changes without blindly
-overwriting a different profile. Automatic mode alone is an inadequate
-recovery check. No live experiment is included here.
+One normal hardware run confirmed immediate readback and restoration.
+Persistence, sleep, power loss and physical recovery after interruption
+remain untested. Automatic mode alone is an inadequate recovery check.
+This branch contains no live margin writer.
 
 ## Rehearsing an interruption
 
@@ -315,3 +313,40 @@ and tables. A changed flags byte stops the rehearsal with the record
 intact. It never writes back an assumed value for an unrelated flag.
 A real controller might change flags independently. This is why the
 fixture cannot establish safe physical rollback.
+
+## One-shot hardware check
+
+**PASS for temporary readback and explicit restoration on one GL63 8RC.**
+The operator reported the following results from a separate, attended
+probe on MS-16P6 with EC 16P6EMS1.104. Both baseline checks passed.
+The probe kept Automatic mode active and targeted only the first
+CPU margin. It requested no change to the fan speeds or thresholds.
+
+| Observation | Result |
+| --- | --- |
+| Original, immediate trial and restored first margin | 10 → 7 → 10 °C |
+| Final configuration checks | All three matched the original mode, flags and both fan tables |
+| Final mode and flags | Automatic (12), flags 6, Cooler Boost off |
+| Final kernel write support and probe journal | Disabled, journal cleared |
+
+The probe required explicit restoration and observed no interruption.
+There was no deliberate hold at 7 °C. The run did not measure whether
+the selector consumed the trial value or the fan slowed down. There is
+no active 7 °C profile from this test.
+
+### Distinguishing a changed return temperature
+
+An offline Advanced-mode trace with GPU at 41 °C and CPU inputs
+50, 46, 44, 43, 42, 41, 40 °C gave the following first-step requests
+from an initial idle level with a 31% minimum.
+
+| First margin | 50 °C | 46 °C | 44 °C | 43 °C | 42 °C | 41 °C | 40 °C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 °C | 40% | 40% | 40% | 40% | 40% | 40% | 31% |
+| 7 °C | 40% | 40% | 40% | 31% | 31% | 31% | 31% |
+
+A physical comparison would need a confirmed running step, an unchanged
+31% minimum and a falling temperature that reaches 43 °C before 40 °C.
+Check the EC request on the following sample and RPM separately after
+settling. A direct jump from 44 to 40 °C cannot distinguish the two
+margins. The Automatic-mode readback alone cannot validate Quiet.
