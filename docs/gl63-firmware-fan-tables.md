@@ -57,7 +57,7 @@ DRAGONBREATH_TEST_ROM=/path/to/16P6EMS1.104.zip python3 -m unittest discover -s 
 The [verifier](../verify_fan_hysteresis.py) reads the exact pinned image
 as data and interprets a limited set of 8051 instructions with private
 Python memory. It rejects other images, unknown instructions and
-unexpected paths. Eight tests require the external image and skip when
+unexpected paths. Ten tests require the external image and skip when
 the environment variable is absent.
 
 ## How the table was identified
@@ -291,3 +291,27 @@ and margins, then GPU rises, speeds and margins. Check that both groups
 are complete and match one another. The expected machine is GL63 8RC
 on MS-16P6 with 16P6EMS1.104, Automatic mode 12 and the high bit of
 the boost flags clear. A match establishes only the observed baseline.
+
+### Observed baseline and flags
+
+Both read-only snapshots on the GL63 8RC, MS-16P6, 16P6EMS1.104
+matched. The lock, pending-record and write-gate checks passed. Mode
+was 12 (Automatic), flags were 6 (0x06), and both fan tables matched
+the primary initialization path. The Cooler Boost mask 0x80 was clear.
+The complete 40 numeric values from each check are represented by
+`OBSERVED` in the process rehearsal. This is a fixture for this machine.
+
+The initialization block at file offsets 0x1530F–0x1533B updates two
+bits of the flags byte. It sets bit 1 for a nonzero value at 0xF470
+and bit 2 for a nonzero value at 0xF479, clearing each bit otherwise.
+The primary loader in this simulation produces 100 and 95 at those
+locations. These two inputs were inferred from the trace, not sampled
+by the baseline command. With other flag bits clear the result is 6.
+The simulation checks all 256 initial flag values against four input
+combinations, preserving every other bit.
+
+The recovery rehearsal now compares the full flags byte alongside mode
+and tables. A changed flags byte stops the rehearsal with the record
+intact. It never writes back an assumed value for an unrelated flag.
+A real controller might change flags independently. This is why the
+fixture cannot establish safe physical rollback.
