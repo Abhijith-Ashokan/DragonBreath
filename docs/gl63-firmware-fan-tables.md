@@ -57,7 +57,7 @@ DRAGONBREATH_TEST_ROM=/path/to/16P6EMS1.104.zip python3 -m unittest discover -s 
 The [verifier](../verify_fan_hysteresis.py) reads the exact pinned image
 as data and interprets a limited set of 8051 instructions with private
 Python memory. It rejects other images, unknown instructions and
-unexpected paths. Two tests require the external image and skip when
+unexpected paths. Three tests require the external image and skip when
 the environment variable is absent.
 
 ## How the table was identified
@@ -123,14 +123,107 @@ after 282.3 seconds. It never reached 42 °C. These are first crossings
 in the unchanged trace. Different airflow would change later temperatures
 and could increase cycling. These numbers are not proposed settings.
 
-## What remains unknown
+## Can the original margin be recovered?
 
-The firmware reads margins from memory, but that alone says nothing
-about whether host changes would be accepted, retained, reset or safe.
-[MSI's user guide](https://www.msi.com/faq/2155) describes fan speeds
-by temperature range. It does not establish a separate GL63 return
-control. [DragonBreath's hardware layer](../gl63_control/hardware.py)
-excludes these margins from writes. Keep that boundary intact. The
-next hardware check would be a read-only comparison of the six default
-CPU margin bytes on the specific laptop, with no other EC application
-active. A matching read would verify the values only.
+**The laptop's read-only check returned 10, 8, 8, 8, 8, 8 at 0x7A–0x7F.**
+This establishes the six values at one instant. All changes described
+below occurred in Python dictionaries. No physical write was attempted.
+
+The [recovery verifier](../verify_margin_recovery.py) checks this exact
+image. Run it with an independently obtained archive as above.
+
+```sh
+python3 verify_margin_recovery.py /path/to/16P6EMS1.104.zip
+DRAGONBREATH_TEST_ROM=/path/to/16P6EMS1.104.zip python3 -m unittest discover -s tests -p 'test_margin_recovery.py'
+```
+
+The [Linux ACPI EC driver](https://github.com/torvalds/linux/blob/master/drivers/acpi/ec.c)
+identifies 0x80 and 0x81 as the read and write commands. The offline
+trace starts with a decoded command and staged data. It follows the
+payload handling at file offset 0x13D4E, including the two phases of
+the write path, common routine at 0xDCC7 and mapped store at 0x53EF.
+It checks the trampoline target at 0x11429 and models its bank transfer.
+It assumes the side call at 0x3DEE preserves transaction state. It
+excludes transport, timing, interrupts and the rest of the scheduler.
+For readback it follows the lookup at 0xE2F0 through the result in
+simulated RAM, stopping before the response is sent to the host.
+
+With an initially empty event queue, the store changed only the
+requested entry on the simulated 0xF4 page. The event consumer at
+0x4EEB drained the single event for either the margin or mode without
+reloading the table. The following results apply to that bounded path.
+
+| Simulated action | First CPU margin |
+| --- | ---: |
+| Primary initialization, then Advanced | 10 °C |
+| Substitute a first margin of 6 or 7 °C | 6 or 7 °C |
+| Switch to Automatic and process its event | **Still 6 or 7 °C** |
+| Explicitly restore the original margin in either mode and read the six bytes | 10 °C |
+| Invoke either traced table loader separately in Automatic | 10 °C |
+
+Both table loaders bypassed the trial in Advanced. A second CPU loader
+at 0x163C4 can select either 0xF800 or 0xF840. The verifier supplies
+both outcomes of the external selector call. The latter table has
+rises 50, 56, 62, 68, 74, 80 and margins 10, 7, 7, 7, 7, 7 °C.
+The trigger for this table on the actual laptop is unconfirmed.
+Invoking a loader can change other entries too. A mode switch alone
+cannot be relied upon to restore the original table.
+
+For each trial the verifier compared 5,376 pairs of stock and modified
+decisions from identical initial levels, temperatures and idle duties.
+Only returns from level two to level one changed, at 41–44 °C for a
+6 °C margin or 41–43 °C for 7 °C. The first rise stayed at 50 °C.
+Later decisions can differ because the starting level can change.
+
+## Trade-off between earlier return and repeated rises
+
+[Compare margins](../compare_fan_margins.py) using one final export
+per applied session, with no timed tests. Duplicate session starts are
+rejected. These commands need no firmware or administrative privileges.
+
+```sh
+python3 compare_fan_margins.py /path/to/recording.csv
+python3 -m unittest discover -s tests -p 'test_margin_recovery.py'
+```
+
+The comparison holds the temperatures and software minimums fixed.
+It uses adjacent pairs up to 1.5 seconds apart with a 31% minimum on
+both rows, a source duty of 31 or 40%, a GPU reading and a selected
+temperature below 57 °C. Each continuous segment starts at the observed
+duty. Later predictions use their own prior state. The stock case
+matched all 9,041 eligible outputs across six December and three January
+applied sessions. The January zero-minimum session contributed no
+eligible pairs. This comparison says nothing about fan-stop cycling.
+
+| First margin | Return | December rises to 40% in 4,216 pairs | January rises in 4,825 pairs | First qualifying temperature after latest rise |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 °C | 40 °C | 17 | 1 | None within 487.5 s |
+| 8 °C | 42 °C | 18 | 1 | None within 487.5 s |
+| 7 °C | 43 °C | 18 | 1 | 282.3 s |
+| 6 °C | 44 °C | 21 | 1 | 240.2 s |
+| 5 °C | 45 °C | 22 | 1 | 217.2 s |
+
+These are changes in requested duty. The count does not measure audible
+fan cycles. On the last trace the next predicted 31% sample with a 7 °C
+margin came 283.3 seconds after the 40% request, leaving about 204
+seconds to the end. With 6 °C it came after 241.2 seconds. The recorded
+temperature reached 43 °C in just 24 samples during the final high-duty
+interval. A slightly warmer run could miss that boundary completely.
+For a low-cycling experiment, 7 °C is the leading candidate. The
+6 °C case remains a useful comparison. Different cooling would affect
+later temperatures, so neither is a validated live setting.
+
+## Recovery limits
+
+[MSI's user guide](https://www.msi.com/faq/2155) describes adjusting
+speeds by temperature range. It does not establish a supported margin
+control. The [hardware layer](../gl63_control/hardware.py) excludes
+these margins from writes. Keep the existing allowlist intact.
+
+No test established physical write acceptance, persistence, behaviour
+through sleep or power loss, or recovery after interruption. A future
+trial would need to identify the exact baseline, record recovery state
+before any change, verify the original bytes after restoration and
+handle process interruption or unexpected table changes without blindly
+overwriting a different profile. Automatic mode alone is an inadequate
+recovery check. No live experiment is included here.
