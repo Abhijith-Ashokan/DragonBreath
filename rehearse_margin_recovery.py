@@ -11,7 +11,14 @@ from tempfile import TemporaryDirectory
 from verify_fan_hysteresis import IMAGE, load_image, require, table, trace
 from verify_margin_recovery import ADV, AUTO, MARGIN, MODE, STOCK, _readback, _simulate
 
+FLAGS = 0xf498
 TRIAL = (7, *STOCK[1:])
+# Two matching GL63 snapshots. Flags are a precondition, never a target.
+OBSERVED = (
+    12, 6,
+    50, 57, 64, 71, 78, 85, 0, 40, 47, 54, 61, 68, 75, 10, 8, 8, 8, 8, 8,
+    55, 60, 65, 70, 75, 80, 0, 53, 59, 65, 71, 77, 83, 10, 7, 7, 7, 7, 7,
+)
 STEPS = ('journal', 'open_mode', 'advanced', 'closed_mode', 'open_margin',
          'changed', 'closed_margin', 'confirmed')
 RESTORE = ('gate_closed', 'open_restore', 'original', 'closed_restore',
@@ -47,7 +54,7 @@ def snapshot(root):
 
 
 def config(mem):
-    return [mem[MODE], *table(mem, 0xf46a), *table(mem, 0xf472, 7),
+    return [mem[MODE], mem[FLAGS], *table(mem, 0xf46a), *table(mem, 0xf472, 7),
             *table(mem, MARGIN), *table(mem, 0xf482), *table(mem, 0xf48a, 7),
             *table(mem, 0xf492)]
 
@@ -55,12 +62,15 @@ def config(mem):
 def baseline(rom):
     require(sha256(rom).hexdigest() == IMAGE, 'wrong image')
     mem, _ = trace(rom, {MODE: AUTO, 0xf4e3: 4, 0xed05: 100}, 0x51ef, 0x530f)
+    # Start with zero unrelated flags to reproduce the captured case.
+    mem, _ = trace(rom, {**mem, FLAGS: 0, 0xf433: 0}, 0x530f, 0x533c)
+    require(tuple(config(mem)) == OBSERVED, 'model differs from observed baseline')
     require(_readback(rom, mem) == STOCK, 'unexpected initial margins')
     return mem
 
 
 def record(rom):
-    return dict(image=IMAGE, original=config(baseline(rom)), trial=7, schema=1)
+    return dict(image=IMAGE, original=config(baseline(rom)), trial=7, schema=2)
 
 
 def inspect_state(rom, root):
