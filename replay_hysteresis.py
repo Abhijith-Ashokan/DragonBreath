@@ -19,6 +19,14 @@ class Reading:
     temp: int
     floor: int
     output: int
+    gpu: int | None = None
+
+    @property
+    def control_temp(self):
+        # 16P6EMS1.104 CPU fan selector. Earlier extracts may lack GPU data.
+        if self.gpu is not None and self.gpu > 55 and self.gpu > self.temp:
+            return self.gpu
+        return self.temp
 
 
 def read_csv(stream):
@@ -31,7 +39,10 @@ def read_csv(stream):
             session = tuple(row[k] for k in FIELDS[:3])
             if not all(session) or None in row:
                 raise ValueError('invalid session or extra columns')
-            point = Reading(session, *(int(row[k]) for k in FIELDS[3:]))
+            gpu = int(row['ec_gpu_c']) if row.get('ec_gpu_c') else None
+            if gpu is not None and not 0 <= gpu <= 127:
+                raise ValueError('invalid GPU reading')
+            point = Reading(session, *(int(row[k]) for k in FIELDS[3:]), gpu)
             if not (point.sample > 0 and point.ms >= 0 and 10 <= point.temp <= 110
                     and 0 <= point.floor <= 100 and 0 <= point.output <= 100):
                 raise ValueError('out-of-range reading')
@@ -117,7 +128,8 @@ def replay(points, up=50, down=40, report=None):
 LEVELS = (0, 40, 47, 54)
 FLOORS = (0, 31, 40, 47, 54)
 RISE = (50, 57, 64)
-RETURN = (40, 48, 55)
+# Inclusive returns from the stock image. See verify_fan_hysteresis.py.
+RETURN = (40, 49, 56)
 
 
 def validate_returns(returns):
@@ -158,10 +170,10 @@ class Boundary:
     def observe(self, a, b):
         if b.output < a.output:
             self.drops += 1
-            self.hottest_drop = max(self.hottest_drop or a.temp, a.temp)
+            self.hottest_drop = max(self.hottest_drop or a.control_temp, a.control_temp)
         elif b.output == a.output:
             self.holds += 1
-            self.coolest_hold = min(self.coolest_hold or a.temp, a.temp)
+            self.coolest_hold = min(self.coolest_hold or a.control_temp, a.control_temp)
 
     def compatible(self):
         if not self.drops or not self.holds:
@@ -189,13 +201,13 @@ class StepStudy:
         for b in points:
             if a is not None:
                 if not (adjacent(a, b, self.kind) and a.floor in FLOORS
-                        and a.output in FLOORS and a.temp < 71):
+                        and a.output in FLOORS and a.control_temp < 71):
                     self.skipped += 1
                     state = None
                 else:
-                    expected = fan_step(a.output, a.temp, a.floor, returns)
+                    expected = fan_step(a.output, a.control_temp, a.floor, returns)
                     state = fan_step(a.output if state is None else state,
-                                     a.temp, a.floor, returns)
+                                     a.control_temp, a.floor, returns)
                     # Only stratification sees the target row's minimum.
                     if before is None or not adjacent(before, a, self.kind):
                         group = 'start'
@@ -218,7 +230,7 @@ class StepStudy:
                             and b.output >= a.floor):
                         self.boundaries[a.output].observe(a, b)
                     if report and (changed or miss or state != b.output):
-                        report(f'  {a.sample}->{b.sample} {group} {a.temp} C, '
+                        report(f'  {a.sample}->{b.sample} {group} {a.control_temp} C, '
                                f'min {a.floor}%, EC {a.output}->{b.output}%, '
                                f'predicted {expected}%, recursive {state}%')
             before, a = a, b
