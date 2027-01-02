@@ -16,7 +16,7 @@ def candidates(previous, source):
     """
     if not previous:
         previous = {level for level in LEVELS if level <= source.output}
-    advanced = {fan_step(level, source.temp, 0) for level in previous}
+    advanced = {fan_step(level, source.control_temp, 0) for level in previous}
     return {level: max(level, source.floor) for level in advanced}
 
 
@@ -34,7 +34,7 @@ class Audit:
         cooled = False
         for a, b in zip(rows, rows[1:]):
             if (a.session[1] not in ('apply', 'test') or not adjacent(a, b, a.session[1])
-                    or a.output not in FLOORS or a.floor not in FLOORS or a.temp >= 71):
+                    or a.output not in FLOORS or a.floor not in FLOORS or a.control_temp >= 71):
                 self.counts['skipped'] += 1
                 previous = set()
                 span = 0
@@ -42,7 +42,7 @@ class Audit:
                 cooled = False
                 continue
 
-            visible = fan_step(a.output, a.temp, a.floor)
+            visible = fan_step(a.output, a.control_temp, a.floor)
             options = candidates(previous, a)
             predictions = set(options.values())
             outcome = ('miss' if b.output not in predictions else
@@ -50,9 +50,9 @@ class Audit:
             self.counts[outcome] += 1
             self.counts['visible_errors'] += int(visible != b.output)
             # Describe observed history separately from the model's guesses.
-            if a.temp <= 40:
+            if a.control_temp <= 40:
                 cooled = True
-            elif a.temp >= 50:
+            elif a.control_temp >= 50:
                 cooled = False
             release = prior_floor == 40 and a.floor == 31 and a.output == 40
             if release:
@@ -61,14 +61,14 @@ class Audit:
             # Count only uninterrupted intervals with a lower minimum and
             # measured 40% at both ends. No assumption about unseen RPM.
             if (a.output == b.output == 40 and a.floor == b.floor
-                    and a.floor in (0, 31) and 41 <= a.temp <= 49 and 41 <= b.temp <= 49):
+                    and a.floor in (0, 31) and 41 <= a.control_temp <= 49 and 41 <= b.control_temp <= 49):
                 span += b.ms - a.ms
                 self.longest_ms = max(self.longest_ms, span)
             else:
                 span = 0
 
             if report and (release or outcome != 'unique' or visible != b.output):
-                report(f'  {a.sample}->{b.sample} {a.temp} C, minimum {a.floor}%, '
+                report(f'  {a.sample}->{b.sample} {a.control_temp} C, minimum {a.floor}%, '
                        f'visible model {visible}, hidden model {sorted(predictions)}, '
                        f'observed {b.output} ({outcome})')
 
