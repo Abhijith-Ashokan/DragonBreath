@@ -342,3 +342,6 @@ describes separate CPU performance limits, which can cost responsiveness.
 The captures do not show that further limiting performance will reach
 40 °C. No CPU performance changes, fan writes or profile changes are
 part of this audit.
+
+See the [CPU power study](cpu-power-study.md) for the power and frequency
+measurements, read-only policy snapshot and desktop profile comparison.
