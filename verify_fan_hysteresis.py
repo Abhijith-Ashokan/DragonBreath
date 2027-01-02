@@ -120,6 +120,8 @@ def trace(rom, ram, start, stop, *, r7=1):
             a = (a + (1 if op == 4 else -1)) & 255
         elif op == 0x0f:
             direct[7] = (direct[7]+1) & 255
+        elif op == 0x44:  # ORL A,#data
+            a |= byte()
         elif op == 0x54:
             a &= byte()
         elif op == 0x64:
