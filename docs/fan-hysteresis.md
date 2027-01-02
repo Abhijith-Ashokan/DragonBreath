@@ -1,5 +1,10 @@
 # GL63 CPU fan hysteresis
 
+**Firmware follow-up.** The [stock image trace](gl63-firmware-fan-tables.md)
+resolves the first three return thresholds to 40, 49 and 56 °C. Earlier
+recording-only results below use the original 226-row January B extract.
+The image study uses the final 4,285-row export instead.
+
 See [extended replay through 54%](#extended-replay-through-54) for higher steps, zero-minimum events and timed tests.
 
 ## Original model at a 31% minimum
@@ -15,8 +20,8 @@ rule reproduced the observed low-step changes in the available recordings.
 | 41–49 °C | Keep the previous percentage |
 | 40 °C or cooler | 31% |
 
-This is a model of sampled behaviour with a 31% minimum. The exact internal
-algorithm, timing and thresholds remain unverified. It makes no prediction
+This is a model of sampled behaviour with a 31% minimum. This initial fit alone
+could not identify the internal algorithm or timing. It makes no prediction
 about stopping the fan, higher steps, or other machines. No controller
 settings, code paths, permissions or application defaults change here.
 
@@ -163,15 +168,17 @@ level. A floor increase may therefore skip levels. This approximation
 cannot reconstruct a hidden EC state when several entries have the same
 value. The algorithm predicts the next reported percentage, not RPM.
 
-| Current level | Rise at or above | Return at or below, example | Evidence for the return |
+| Current level | Rise at or above | Return at or below, stock | Evidence for the return |
 | --- | --- | --- | --- |
 | Idle | 50 °C | — | 17 rises from 31% and two from 0% in steady applied data |
 | 40% | 57 °C | 40 °C | 22 drops, 2,443 holds above the minimum in steady applied data |
-| 47% | 64 °C | 48 °C | 2 drops, 29 holds above the minimum in steady applied data |
-| 54% | Outside model | 55 °C | Only a timed test supplied 1 drop and 4 holds above the minimum |
+| 47% | 64 °C | 49 °C | 2 drops, 29 holds above the minimum in steady applied data |
+| 54% | Outside model | 56 °C | Only a timed test supplied 1 drop and 4 holds above the minimum |
 
 The rise candidates come from the [stored CPU table](../gl63_control/profiles.py).
-The three example returns are **model parameters only**. All source
+The default returns now follow the verified stock image. When available,
+the extended replay uses the hotter GPU input if it exceeds 55 °C.
+Without a GPU reading it falls back to the CPU sensor. All source
 temperatures of 71 °C or higher and unsupported source outputs or floors
 are excluded. Unexpected target outputs still count as errors. No data
 here establish behaviour beyond 54%. The hottest captured reading was
@@ -198,8 +205,8 @@ hottest observed drop and below the coolest hold. The data support
 held as low as 51 °C. For 54% → 47% the one timed cycle dropped at
 49 °C and held as low as 57 °C, leaving **49–56 °C** compatible.
 These are conditional bounds under the model. Sampling and hidden state
-can change them. The example 55 °C follows the seven-degree spacing from
-48 °C. The data do not prefer it over the other compatible values.
+can change them. The original 48 and 55 °C examples fit the recordings too.
+Use --returns 40 48 55 to reproduce those earlier assumptions.
 
 ### Results and exceptions
 
@@ -282,7 +289,7 @@ python3 -m unittest discover -s tests -p 'test_fan_step_audit.py'
 ```
 
 The audit advances candidate thermal steps with the extended model's rise
-and example return thresholds, then applies the logged minimum. It uses
+and stock return thresholds, then applies the logged minimum. It uses
 no controller imports or hardware access. At a new segment it allows
 each stock level from idle through the visible output. Before reading
 the next output it records all possible predictions. After scoring, it
