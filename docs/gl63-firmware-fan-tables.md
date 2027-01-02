@@ -29,6 +29,8 @@ a host-supported setting, permission to write, persistence, reset
 behaviour, or safety under changes. The verifier performs no hardware
 I/O, flashing or live configuration. The application's write allowlist,
 thermal checks, profiles and recovery behaviour are unchanged.
+See the [attended cooling trial](#attended-cooling-trial) for the
+physical response at 43 °C.
 
 ## Source and reproducibility
 
@@ -212,7 +214,8 @@ temperature reached 43 °C in just 24 samples during the final high-duty
 interval. A slightly warmer run could miss that boundary completely.
 For a low-cycling experiment, 7 °C is the leading candidate. The
 6 °C case remains a useful comparison. Different cooling would affect
-later temperatures, so neither is a validated live setting.
+later temperatures. The short physical trial below addresses a single
+return at 7 °C. Sustained use and cycling remain untested for both.
 
 ## Recovery limits
 
@@ -221,9 +224,9 @@ speeds by temperature range. It does not establish a supported margin
 control. The [hardware layer](../gl63_control/hardware.py) excludes
 these margins from writes. Keep the existing allowlist intact.
 
-One normal hardware run confirmed immediate readback and restoration.
-Persistence, sleep, power loss and physical recovery after interruption
-remain untested. Automatic mode alone is an inadequate recovery check.
+A readback probe and a separate cooling trial both reported normal
+restoration. Persistence, sleep, power loss and physical recovery
+after interruption remain untested. Automatic mode alone is an inadequate recovery check.
 This branch contains no live margin writer.
 
 ## Rehearsing an interruption
@@ -345,8 +348,39 @@ from an initial idle level with a 31% minimum.
 | 10 °C | 40% | 40% | 40% | 40% | 40% | 40% | 31% |
 | 7 °C | 40% | 40% | 40% | 31% | 31% | 31% | 31% |
 
-A physical comparison would need a confirmed running step, an unchanged
-31% minimum and a falling temperature that reaches 43 °C before 40 °C.
-Check the EC request on the following sample and RPM separately after
-settling. A direct jump from 44 to 40 °C cannot distinguish the two
-margins. The Automatic-mode readback alone cannot validate Quiet.
+A direct jump from 44 to 40 °C cannot distinguish the two margins.
+The Automatic-mode readback alone cannot validate Quiet.
+
+## Attended cooling trial
+
+**One physical return to 31% was observed at 43 °C.** On the same
+GL63 8RC, the CPU fan was already running near 2,400 RPM. A separate
+timed trial selected Advanced mode and set a 31% idle entry before
+comparing the two margins. The GPU stayed at 41 °C. The 31% entry
+was unchanged during the comparison. The trial did not exercise the
+application's full Quiet policy.
+
+| Elapsed seconds | First margin | EC CPU | CPU request | Measured CPU RPM |
+| --- | ---: | ---: | ---: | ---: |
+| 0.13–3.64 | 10 °C | 43–44 °C | 40% | 2,390 median over five readings |
+| 3.70 | 7 °C | 43 °C | 40% | 2,426 |
+| 4.58 | 7 °C | 43 °C | 31% | 2,378 |
+| 13.37–16.01 | 7 °C | 42–43 °C | 31% | 2,029 median over the last four readings |
+
+The first 31% request appeared one sample after the first 7 °C reading.
+The samples were 0.88 s apart. This interval is not a measurement of
+firmware latency. The request remained at 31% across 14 consecutive
+samples spanning 11.43 s. The two RPM medians differed by
+361 RPM (15.1%). The last four readings were 2,078, 2,042, 2,016 and
+1,991 RPM. Speed was still falling when the trial ended. The final
+steady RPM and sound level were not measured.
+
+The controller was already at 43 °C when the margin changed. This
+confirms a release at that temperature in this run. To distinguish
+an exact falling boundary, observe a hold at 44 °C followed by release
+at 43 °C with 7 °C in effect throughout. A separate longer observation
+would be needed to measure steady speed and repeated cycling.
+
+Afterward the tool reported Automatic mode, flags 6, three successful
+stock configuration checks and kernel write support disabled. The
+experimental margin was temporary. No installed profile was changed.
