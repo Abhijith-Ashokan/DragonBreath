@@ -70,6 +70,8 @@ From the source directory with the [demo dependencies](#run-without-installing) 
 
 ## Quiet timing
 
+If Quiet shows a 31% minimum while the CPU fan stays near 2,400 RPM, see the [GL63 fan hysteresis measurements and offline CSV replay](docs/fan-hysteresis.md). The observed return to 31% depended on cooling to 40 °C on one machine.
+
 Both Quiet modes still request **47% immediately at 58–64 °C**. If the CPU then stays at or below **46 °C for five continuous seconds** and the fan is spinning reliably, Quiet can return directly to **31%**. This shortens the louder part of a brief spike. The normal 30-second fallback is still available, and cooling steps from 65 °C upward keep their existing timing.
 
 With **Quiet → Allow fan stop** applied, DragonBreath waits for **three continuous seconds at 46–50 °C** before requesting a CPU fan start at 31%. The status line shows the countdown. A cooler sample cancels it. A reading **above 50 °C** bypasses the wait immediately. Continuous Quiet and the optional supervised trial keep their existing startup behavior.
