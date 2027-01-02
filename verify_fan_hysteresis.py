@@ -26,21 +26,34 @@ def load_image(path):
     return data
 
 
-def trace(rom, ram, start, stop):
+def trace(rom, ram, start, stop, *, r7=1):
     """Interpret the fan path only. MOVX affects a private dictionary, never a device."""
     # In this bank 0x4000 maps to file offset 0x14000. MOVC reads the
     # common high code region at 0xF800, distinct from MOVX data memory.
     mem = dict(ram)
     pc, a, carry = start, 0, 0
-    direct = {7: 1}  # R7 at table initialization
+    direct = {7: r7}
+    host = start in (0x3d4e, 0x4eeb)
     stack = []
     reads = set()
 
     def byte():
         nonlocal pc
-        require(0x49c0 <= pc < 0x5700, f'unexpected code address {pc:04x}')
+        if host:
+            # Only the two payload phases, common handler and queued
+            # event dispatch. The bank trampoline is checked separately.
+            windows = ((0x3d4e, 0x3dc2), (0xdcc7, 0xdce2), (0xe2f0, 0xe2fd),
+                       (0x53ef, 0x53f9),
+                       (0x5445, 0x5458), (0x595c, 0x5967), (0x597e, 0x5989),
+                       (0x4eeb, 0x4f1b))
+            valid = any(lo <= pc < hi for lo, hi in windows)
+            bank = 0x10000 if pc < 0x4000 else 0
+        else:
+            valid = 0x49c0 <= pc < 0x5700 or 0x63c4 <= pc < 0x6459
+            bank = 0x10000
+        require(valid, f'unexpected code address {pc:04x}')
         pc += 1
-        return rom[0x10000 + pc - 1]
+        return rom[bank + pc - 1]
 
     def branch(take):
         nonlocal pc
@@ -61,6 +74,14 @@ def trace(rom, ram, start, stop):
         if op in (0x02, 0x12):  # LJMP / LCALL
             addr = byte()*256 + byte()
             if op == 0x12:
+                if host and pc in (0x3d67, 0x3d97) and addr == 0x3dee:
+                    # Exclude the side call before reloading the payload or
+                    # phase counter. Assume it leaves the transaction intact.
+                    continue
+                if host and (pc, addr) == (0xdcd7, 0x1429):
+                    require(rom[0x11429:0x1142e] == bytes.fromhex('90 53 ef 61 00'),
+                            'unexpected common handler trampoline')
+                    addr = 0x53ef
                 stack.append(pc)
             pc = addr
         elif op == 0x22:
@@ -101,6 +122,8 @@ def trace(rom, ram, start, stop):
             direct[7] = (direct[7]+1) & 255
         elif op == 0x54:
             a &= byte()
+        elif op == 0x64:
+            a ^= byte()
         elif op == 0x6c:
             a ^= direct[4]
         elif op in (0xd3, 0xc3):
@@ -112,6 +135,8 @@ def trace(rom, ram, start, stop):
         elif op == 0x94 or 0x98 <= op <= 0x9f:
             diff = a - operand(op) - carry
             carry, a = int(diff < 0), diff & 255
+        elif op in (0x60, 0x70):
+            branch((a == 0) == (op == 0x60))
         elif op in (0x40, 0x50, 0x80):
             branch(op == 0x80 or carry == int(op == 0x40))
         elif op in (0x20, 0x30):
