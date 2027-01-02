@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from rehearse_margin_recovery import (
-    ADV, AUTO, MARGIN, MODE, RESTORE, STEPS, baseline, config, load,
+    ADV, AUTO, FLAGS, MARGIN, MODE, RESTORE, STEPS, baseline, config, load,
     load_image, record, rehearse, save, snapshot, worker,
 )
+from verify_fan_hysteresis import trace
 
 
 class Supervisor:
@@ -41,6 +42,24 @@ class InterruptionTests(unittest.TestCase):
         supervisor = Supervisor()
         worker(self.rom, self.root, recovering, supervisor)
         return supervisor.stages
+
+    def test_flag_initialization(self):
+        self.assertEqual(self.stock[FLAGS], 6)
+        for flags in range(256):
+            for first, second in ((0, 0), (100, 0), (0, 95), (100, 95)):
+                state = {FLAGS: flags, 0xf433: 0, 0xf470: first, 0xf479: second}
+                result, _ = trace(self.rom, state, 0x530f, 0x533c)
+                expected = (flags & ~6) | (2 if first else 0) | (4 if second else 0)
+                self.assertEqual(result[FLAGS], expected)
+
+    def test_external_flags_preserved(self):
+        for flags in (0, 2, 4, 0x86):
+            altered = {**self.changed, FLAGS: flags}
+            save(self.root, 'model', altered)
+            with self.assertRaises(ValueError):
+                self.run_worker()
+            self.assertEqual(snapshot(self.root), altered)
+            self.assertTrue((self.root/'intent').exists())
 
     def test_real_process_interruptions(self):
         rehearse(self.rom)
