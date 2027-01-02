@@ -1,4 +1,8 @@
-# GL63 CPU fan hysteresis at a 31% minimum
+# GL63 CPU fan hysteresis
+
+See [extended replay through 54%](#extended-replay-through-54) for higher steps, zero-minimum events and timed tests.
+
+## Original model at a 31% minimum
 
 On one MSI GL63 8RC (MS-16P6, EC `16P6EMS1.104`, DragonBreath 0.6.3),
 the reported CPU fan percentage depended on which cooling step was active.
@@ -132,13 +136,107 @@ not establish that the firmware hardcodes it. Rewriting the same minimum,
 lowering the second step or changing the temperature table would not be
 justified by these data. Leave the existing cooling and recovery checks intact.
 
-## Next validation
+## Extended replay through 54%
 
-Freeze the 50/40 model before the next recording. Replay a fresh Continuous
-Quiet session with ordinary changes in workload. A new rise and return
-with the minimum remaining at 31% would test both directions outside the
-original data. Inspect every miss, the surrounding samples, and any floor
-or profile change before revising the model. Record separately if there
-are no crossings. A future fan-stop test needs an already running fan,
-a zero minimum and observations at or below 40 °C. Keep that outcome
-separate from 40 → 31. No stress test or firmware change is required.
+Run the extended model on one exported session per CSV. Applied runs and
+timed tests are reported separately. The original two-state replay is still
+the default, including its original handling of 57 °C.
+
+```sh
+python3 replay_hysteresis.py --steps --events /path/to/DragonBreath-*.csv
+python3 replay_hysteresis.py --steps --returns 40 47 54 /path/to/DragonBreath-*.csv
+```
+
+**Main finding.** In applied sessions the EC rose from 40% to 47% twice
+at 57 °C while the requested minimum stayed at 31%. The reverse change
+occurred at 46 °C and 48 °C with a steady minimum of 31% and 40% respectively.
+A universal 10 °C gap would miss the latter change. A single observed drop
+at 48 °C does not identify the exact return threshold.
+
+### Model and isolation of software timing
+
+The model uses only the observed EC percentage, source temperature and
+source minimum. It never runs DragonBreath's startup or cooldown timers.
+First, advance or retreat one visible curve level per sample, treating
+0% and 31% as the same idle level. Then apply the logged minimum to that
+level. A floor increase may therefore skip levels. This approximation
+cannot reconstruct a hidden EC state when several entries have the same
+value. The algorithm predicts the next reported percentage, not RPM.
+
+| Current level | Rise at or above | Return at or below, example | Evidence for the return |
+| --- | --- | --- | --- |
+| Idle | 50 °C | — | 17 rises from 31% and two from 0% in steady applied data |
+| 40% | 57 °C | 40 °C | 22 drops, 2,443 holds above the minimum in steady applied data |
+| 47% | 64 °C | 48 °C | 2 drops, 29 holds above the minimum in steady applied data |
+| 54% | Outside model | 55 °C | Only a timed test supplied 1 drop and 4 holds above the minimum |
+
+The rise candidates come from the [stored CPU table](../gl63_control/profiles.py).
+The three example returns are **model parameters only**. All source
+temperatures of 71 °C or higher and unsupported source outputs or floors
+are excluded. Unexpected target outputs still count as errors. No data
+here establish behaviour beyond 54%. The hottest captured reading was
+67 °C. The extended run keeps the same session, sequence and time checks
+as the original replay. Four pairs crossed gaps and were excluded.
+
+For a source row i, classify a pair after making the prediction.
+
+- **start** means the preceding row is missing or separated by a gap.
+- **changed** means the minimum differed anywhere across i−1, i and i+1.
+  This includes changes logged on the target row, even though those may
+  have happened after the EC reading.
+- **pending** means the three minima agree but the source EC output is
+  still below that minimum. One applied startup change and one timed
+  startup change fall here.
+- **steady** means the remaining pairs. This reduces the influence of
+  software updates. It cannot exclude delayed effects or hidden inputs.
+
+To bound the return temperature, use only steady pairs where the source
+output exceeds the minimum and the target is a supported value at or
+above the minimum. An inclusive integer threshold must be at least the
+hottest observed drop and below the coolest hold. The data support
+**40 °C** for 40% → idle and **48–50 °C** for 47% → 40%. The latter
+held as low as 51 °C. For 54% → 47% the one timed cycle dropped at
+49 °C and held as low as 57 °C, leaving **49–56 °C** compatible.
+These are conditional bounds under the model. Sampling and hidden state
+can change them. The example 55 °C follows the seven-degree spacing from
+48 °C. The data do not prefer it over the other compatible values.
+
+### Results and exceptions
+
+Nine applied recordings and two timed Balanced tests from December and
+January were replayed, including older app versions. This is an exploratory
+fit on one laptop. The original and extended scores use different scopes.
+
+| Sessions | Group | Pairs | EC changes | One-step errors | Recursive errors |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Applied | Steady | 8,594 | 45 | 0 | 0 |
+| Applied | Changed | 80 | 33 | 0 | 0 |
+| Applied | Start | 13 | 1 | 1 | 1 |
+| Applied | Pending | 1 | 1 | 0 | 0 |
+| Timed | Steady | 168 | 9 | 0 | 1 |
+| Timed | Changed | 8 | 5 | 1 | 1 |
+| Timed | Start | 2 | 1 | 1 | 1 |
+| Timed | Pending | 1 | 1 | 0 | 0 |
+
+Two Balanced starts still reported 0% at the second sample despite a
+40% minimum. Both reached 40% at sample three. In one timed test the
+minimum fell from 40% to 31% at 46 °C and the EC followed at the next
+sample. The model predicted 40%. This error propagated for one additional
+sample in recursive replay. A change in the software minimum can therefore
+coincide with a drop above the estimated 40 °C return boundary.
+
+The earlier two-state model missed three transitions at 57 °C in the
+five older applied exports (1,384 eligible pairs). All three were
+40% → 47%. Two were steady and one coincided with a minimum change.
+The extended model reproduced all three. It also reproduced one 40% → 0%
+change at 40 °C with a steady zero minimum. This was a short EC pulse.
+RPM rose after the EC percentage returned to zero, so the event cannot
+establish that a continuously running fan will stop at 40 °C.
+
+### Next observations
+
+The most informative future samples would start at 47% with the minimum
+unchanged below 47% and the CPU at 49–50 °C. For the 54% step, look for
+50–56 °C with the minimum below 54%. Use ordinary sessions and check
+individual events before adjusting any hypothesis. Repeatedly requesting
+31% cannot be assumed to select the idle step. Keep live limits unchanged.
