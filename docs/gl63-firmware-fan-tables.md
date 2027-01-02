@@ -1,5 +1,17 @@
 # GL63 fan return temperatures in 16P6EMS1.104
 
+**Current finding.** In a ten-minute standalone trial, the CPU fan settled at 1,859 RPM with a 31% idle request, a 7 °C first margin and Turbo disabled. The CPU stayed below the 50 °C rise. This demonstrates a sustained quiet interval. Repeated returns after heat bursts and recovery on physical interruption remain open questions. See the [app option and recovery limits](guide.md#earlier-return-at-43-c).
+
+| Standalone observation | Observed time | Settled median | 31% → 40% | Outcome |
+|---|---:|---:|---:|---|
+| Steady | 83.0 s | 1,859 RPM | 1 | Stopped on 57 °C sample |
+| Browsing | 94.9 s | 1,856 RPM | 0 | Stopped on 61 °C sample |
+| Browsing with Turbo disabled | 599.6 s | 1,859 RPM | 0 | Completed |
+
+These are operator-reported summaries. The CPU cutoff was 55 °C. Rejected samples are outside each valid interval. The last two trials used the same script (SHA-256 `37c8c38d699d4737d6af179aa9501fd8232e9b010eba0673fd314a61e27f264f`). Only the final run explicitly disabled and restored Turbo. The workloads were not controlled. The final run had 600 samples, CPU 42–49 °C, GPU 41–42 °C, a 40% control median of 2,378 RPM and 597.6 s continuously at 31%. After 90 seconds no sample reached 2,200 RPM. The operator reported little audible noise and no perceived slowdown. All three trials reported explicit restoration.
+
+## Stock behavior
+
 The first CPU fan step has a **10 °C** margin. Each higher step has
 an **8 °C** margin. The normal selector advances at or above the rising
 threshold. It retreats at or below the threshold minus its margin.
@@ -27,8 +39,7 @@ image, cross-checked against recordings and public EC snapshots. They
 apply to the normal path under the tested inputs. They do not establish
 a host-supported setting, permission to write, persistence, reset
 behaviour, or safety under changes. The verifier performs no hardware
-I/O, flashing or live configuration. The application's write allowlist,
-thermal checks, profiles and recovery behaviour are unchanged.
+I/O, flashing or live configuration. The verifier is independent of the experimental control path.
 See the [attended cooling trial](#attended-cooling-trial) for the
 physical response at 43 °C.
 
@@ -215,19 +226,18 @@ interval. A slightly warmer run could miss that boundary completely.
 For a low-cycling experiment, 7 °C is the leading candidate. The
 6 °C case remains a useful comparison. Different cooling would affect
 later temperatures. The short physical trial below addresses a single
-return at 7 °C. Sustained use and cycling remain untested for both.
+return at 7 °C. The later ten-minute trial above evaluated 7 °C at light load.
 
 ## Recovery limits
 
 [MSI's user guide](https://www.msi.com/faq/2155) describes adjusting
 speeds by temperature range. It does not establish a supported margin
-control. The [hardware layer](../gl63_control/hardware.py) excludes
-these margins from writes. Keep the existing allowlist intact.
+control. The general [hardware layer](../gl63_control/hardware.py) allowlist still excludes all margins. The opt-in path permits a separate, journaled first CPU margin change between 10 and 7 °C only.
 
 A readback probe and a separate cooling trial both reported normal
 restoration. Persistence, sleep, power loss and physical recovery
 after interruption remain untested. Automatic mode alone is an inadequate recovery check.
-This branch contains no live margin writer.
+The isolated research scripts have no live write path.
 
 ## Rehearsing an interruption
 
@@ -257,9 +267,7 @@ exclusive ownership of a private gate. Real EC write support is shared.
 The rehearsal does not cover a dead supervisor, power loss, hung kernel
 I/O, concurrent access or an interrupted transaction inside the EC.
 
-The installed [restore routine](../gl63_control/recovery.py) checks the
-mode and speed tables. It neither owns nor restores margin bytes. The
-research code does not change it, its journal, or the write allowlist.
+In 0.6.4 the [restore routine](../gl63_control/recovery.py) recognizes a versioned Quiet journal. Older versions lack this recovery path. The [controller tests](../tests/test_quiet_return.py) use private files to interrupt writes and restart recovery without a device.
 
 ## Read-only baseline before considering any physical experiment
 

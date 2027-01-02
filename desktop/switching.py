@@ -113,7 +113,7 @@ class SessionSwitching:
             self.present_window()
         process=self.proc
         run=self.runs.current
-        settings=(self.allow_stop,self.disable_turbo,self.events.rules)
+        settings=(self.allow_stop,self.disable_turbo,self.return_43,self.events.rules)
         switching=self.can_switch()
         op=self.target_operation(target)
         name=target[0] if isinstance(target,tuple) else target
@@ -173,7 +173,7 @@ class SessionSwitching:
                 return
             if (self.proc is not process or self.runs.current is not run
                     or self.can_switch()!=switching or self.target_operation(target)!=op
-                    or settings!=(self.allow_stop,self.disable_turbo,self.events.rules)
+                    or settings!=(self.allow_stop,self.disable_turbo,self.return_43,self.events.rules)
                     or (from_tray and target not in self.tray_choices())
                     or (not from_tray and not switching)):
                 self.message.set_text('Session changed. Check the current mode before trying again.')

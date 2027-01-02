@@ -12,7 +12,7 @@
 
 In **Fan control**, selecting a preset previews its curve. The sidebar still identifies the active profile. Choose the switch or test button to start the handoff. You can also switch from the tray. To switch to a saved custom pair, choose **Custom profiles → Load**. Confirm the named action. DragonBreath ends the old run, verifies the original EC mode and both tables, restores any owned Turbo change, then checks the new start conditions. The usual CPU below 70 °C and GPU below 65 °C limits still apply. If the switch cannot proceed, check the message and current mode. An unsuccessful handoff never starts the next profile.
 
-- **Quiet** can start without a trial. Both variants keep the v0.4.14 control logic.
+- **Quiet** can start without a trial. Both variants retain their existing startup and hold timers.
 - **Balanced** requires a 90-second rotation test. After a successful test, the helper remembers this preset on this laptop.
 - **Steady** and **Performance** each need one successful **Test 30 s** under this version or later. A first switch offers the test only. After the trial, verify Automatic and the readings and choose **Apply profile**. An idle test checks the fan response at idle. It cannot verify cooling under sustained load.
 - The administrator helper saves a separate local result for each validated preset under /var/lib/gl63-fans/ in trial-balanced.json, trial-steady.json or trial-performance.json. These results apply to the laptop across launches. The helper checks its own firmware ID, temperature breakpoints, trial format and exact preset curves. Tests from earlier releases, demo runs, desktop preferences and run history cannot grant this approval. Starting a new test for a preset clears its previous result. A reported fan or sensor fault during its use or recovery of an interrupted preset requires another test. If a new result cannot be saved, approval lasts for this control session only.
@@ -88,9 +88,20 @@ The helper reads [Linux intel_pstate](https://docs.kernel.org/admin-guide/pm/int
 
 To check a first run, wait for any temporary Turbo experiment to finish. Read `cat /sys/devices/system/cpu/intel_pstate/no_turbo` before applying Quiet, during the run and after **Restore original**. Expect 0 → 1 → 0 if Turbo was allowed, or 1 throughout if it was already off. Repeat on AC and battery with the same desktop profile and comparable workloads.
 
+### Earlier return at 43 °C
+
+**Experimental, off by default.** For the GL63 8RC with EC 16P6EMS1.104 only.
+In **Fan control → Quiet**, clear **Allow fan stop**, check **Disable Turbo Boost**, then check **Earlier return at 43 °C**. This option lasts for the app session, including later Quiet switches and eligible resumes. Quitting resets it. Closing to the tray keeps the app running.
+
+Try **Test 90 s** at idle on AC with clear vents. Stay present. The helper starts at 40% and confirms rotation. It waits until the minimum is 31%, CPU is at most 46 °C, GPU is below 50 °C and the CPU fan is turning at 1,400–3,200 RPM. Watch for **43 °C return active**. A trial without activation cannot verify the feature. Check for Automatic and the prior Turbo state when it ends. Use **Apply profile** for a separate, supervised browsing run. Record audible changes and save the History CSV. Stop if cooling is abnormal.
+
+The setting changes one return margin from 10 to 7 °C. With a 31% minimum, the controller can leave its first 40% step after cooling to 43 °C instead of 40 °C. The rise stays at 50 °C. A higher software hold may delay the return. CPU stages from 40% upward and GPU settings stay unchanged. The standalone study's 55 °C CPU and 50 °C GPU abort limits applied to the research script. The app uses the normal Quiet thermal policy after activation, including its higher cooling requests and warnings. A Turbo conflict ends this experimental run.
+
+**Recovery.** Select **Restore original** before changing versions. After an interruption, close the app and use `sudo gl63-fans-restore` from this version. The helper records the change before writing, restores the first margin explicitly, selects Automatic and checks flags, thresholds, speed and margin tables three times before restoring any Turbo setting it owns. Automatic alone cannot verify success. If recovery fails, keep the journal and current package, stop testing and inspect the error. Never clear the journal manually. A killed process can leave the shared kernel write gate open. The helper refuses recovery while that gate is open. A standalone trial journal requires its own tool.
+
 ### Brief temperature spikes
 
-Both Quiet variants keep the original temperature breakpoints and GPU curve. The embedded controller (EC) can speed up the fan as soon as the CPU exceeds 50 °C. DragonBreath changes the extra minimum it requests. Even with a 31% minimum, a short spike can still produce about 2,400 RPM.
+Both Quiet variants keep the original temperature breakpoints and GPU curve. The embedded controller (EC) can speed up the fan when the EC CPU reading reaches 50 °C. DragonBreath changes the extra minimum it requests. Even with a 31% minimum, a short spike can still produce about 2,400 RPM.
 
 | EC CPU reading | How Quiet responds |
 |---|---|
@@ -338,4 +349,4 @@ A failed Quiet transition records a specific known reason in Fan events. Unrecog
 
 Run `/usr/bin/python3 -m unittest -q` and `./check_package.sh` from the repository root. The latter builds and extracts the package in a temporary directory, checks installed files and exercises the packaged simulator. It never requests live control.
 
-A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.6.3_all.deb.sha256`, adjusting the version for other releases.
+A published GitHub Release must use the exact tag `v<version>` from `version.py`. The workflow tests the tagged source and uploads the package and checksum without overwriting existing assets. To verify a download, place both files in the same directory and run `sha256sum -c gl63-fans_0.6.4_all.deb.sha256`, adjusting the version for other releases.

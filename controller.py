@@ -132,6 +132,7 @@ class Controller(FanTransitions):
         self.custom_trials = []
         self.sensors = SensorReader(io)
         self.board = Board(io)
+        self.early_requested = self.early_active = False
         self.profile = profiles.CUSTOM
         self.turbo = turbo
         self.turbo_boot = None
@@ -162,6 +163,9 @@ class Controller(FanTransitions):
         self.active = self.quiet = self.hold_policy = None
         self.pending = data is not None
         self.io.verify_gate()
+        if self.early_active:
+            check(data and data.get('kind') == hardware.MARGIN_KIND,
+                  'Quiet return journal missing or replaced. Check cooling.')
         if not data:
             check(not self.changed, 'Lost recovery record. Check cooling.')
             self.notice = 'No DragonBreath changes to restore.'
@@ -170,6 +174,7 @@ class Controller(FanTransitions):
                                   interrupted=not self.changed)
         self.turbo_boot = None
         self.turbo_requested = False
+        self.early_requested = self.early_active = False
         self.changed = self.pending = False
         self.notice = 'Original settings restored and verified.'
 
@@ -223,6 +228,15 @@ class Controller(FanTransitions):
         check(type(disable) is bool and ('disable_turbo' not in cmd or
               (action in ('apply', 'test') and (profile.direct or preset is not None))),
               'Only a built-in fan profile can use this Turbo option.')
+        early = cmd.get('return_43', False)
+        check(type(early) is bool and ('return_43' not in cmd or
+              (profile is profiles.QUIET and disable and action in ('test', 'apply'))),
+              '43 °C return requires continuous Quiet and Disable Turbo Boost.')
+        if early:
+            self.board.verify_margins()
+        else:
+            check(self.val(hardware.FIRST_MARGIN) != hardware.EARLY_MARGIN,
+                  'Unowned 7 °C margin. Resolve the interrupted trial first.')
         # A distinct policy binds custom trial approval to the Turbo choice.
         disable = disable or profile is profiles.CUSTOM_LIMITED
         if action == 'calibrate':
@@ -284,6 +298,7 @@ class Controller(FanTransitions):
             if self.turbo_boot:
                 self.turbo.set_enabled(False)
             self.turbo_requested = disable
+            self.early_requested = early
             if action == 'boost':
                 self.board.setbyte(BOOST, self.val(BOOST) | 128)
             else:
@@ -350,6 +365,15 @@ class Controller(FanTransitions):
             verified, fan_fault = self.sensors.control_readings(sample)
             cause = temperature_fault(sample) or cause or fan_fault
             self.track_trial_heat(sample)
+            if self.early_requested and not cause:
+                try:
+                    self.board.verify()
+                    self.board.verify_margins(self.early_active)
+                    check(self.turbo.enabled() is False, 'Quiet return requires Turbo Boost off.')
+                    if done:
+                        check(self.early_active, 'Trial ended before the 43 °C return could engage.')
+                except ValueError as error:
+                    cause = str(error)
             if not cause:
                 for i, (key, temp, threshold) in enumerate((('cr', sample['cpu'], 50), ('gr', sample['gpu'], 55))):
                     expected = action == 'boost' or self.effective[i][0] or temp > threshold
@@ -417,6 +441,8 @@ class Controller(FanTransitions):
                 previous_floor = self.quiet.floor
                 try:
                     self.adjust_quiet(sample, now)
+                    if self.early_requested and not self.early_active:
+                        self.try_early_return(sample, now)
                 except Exception as error:
                     self.clear_session_trials()
                     self.restore()
@@ -428,6 +454,8 @@ class Controller(FanTransitions):
                     raise
         if self.calibration:
             sample['calibration'] = self.calibration.status(now, self.active == 'calibrate')
+        if self.early_requested:
+            sample['return_43'] = self.early_active
         if self.quiet:
             sample.update(quiet_floor=self.quiet.floor, quiet_reason=self.quiet.reason)
         sample['warning'] = heat_warning(sample) if self.active and not temperature_fault(sample) else ''
@@ -452,7 +480,8 @@ class Controller(FanTransitions):
         sample['custom_trials'] = self.custom_trials.copy()
         sample.update(active=self.active or '', remaining=max(0, math.ceil(limit-elapsed)) if limit and self.active else 0,
                  pending=self.pending, notice=self.notice, approved=self.approved, approved_policy=self.approved_policy,
-                 original=self.tables() == (CPU, GPU) if not self.active else False)
+                 original=(not self.active and self.tables() == (CPU, GPU)
+                           and self.val(hardware.FIRST_MARGIN) != hardware.EARLY_MARGIN))
         return sample
 
     def request(self, cmd, control):

@@ -40,6 +40,7 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
         super().__init__(application_id='io.github.gl63.DragonBreath'+('Demo' if demo else ''),
                          flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.demo=demo
+        self.return_43=False  # Opt in again after restarting the app.
         self.win=self.proc=self.sample=None
         self.control=self.closing=self.waiting=False
         self.stamps=collections.deque(maxlen=60)
@@ -263,7 +264,13 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
             menu.connect('notify::selected',self.hold_changed)
             self.hold_menus.append(menu)
             add(self.hold_row,label(chip),menu)
-        self.quiet_settings=add(box(),self.stop_toggle,self.turbo_toggle)
+        self.return_toggle=Gtk.CheckButton(label='Earlier return at 43 °C (experimental)')
+        self.return_toggle.set_tooltip_text(
+            'Continuous Quiet with Turbo disabled only. Changes the first CPU return margin '
+            'from 10 to 7 °C during use. This choice lasts until you quit the app.')
+        self.return_toggle.connect('toggled',self.return_changed)
+        self.quiet_settings=add(box(True,2),add(box(),self.stop_toggle,self.turbo_toggle),
+                                self.return_toggle)
         details=add(box(),self.description,self.precise)
         chart=add(box(True,8,('card','gl-card')),row,self.plot,self.knobs)
         self.editor=add(box(True,10), label('SELECTED FOR PREVIEW','gl-kicker dim-label'),
@@ -470,6 +477,8 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
         fan_stop=self.allow_stop if selected=='Quiet' else self.policy()=='quiet-stop'
         self.turbo_toggle.set_sensitive(self.editable() and not self.drag)
         self.stop_toggle.set_sensitive(self.editable() and not self.drag)
+        self.return_toggle.set_sensitive(self.editable() and not self.drag
+                                         and not self.allow_stop and self.disable_turbo)
         if self.preview:
             preset='Stored' if self.preview=='Automatic' else self.preview
         caption=self.profile_name() if preset in ('Custom','Stored') else preset
@@ -711,6 +720,8 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
                 req['preset']='Balanced'
             if self.policy() in ('quiet','quiet-stop'):
                 req['disable_turbo']=self.disable_turbo
+                if self.policy()=='quiet' and self.return_43:
+                    req['return_43']=True
             elif 'preset' in req and self.events.rules.limited(req['preset']):
                 req['disable_turbo']=True
         try:
@@ -847,6 +858,8 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
                 info+='\nAutomatic switching paused for this custom cooldown profile.'
         if 'quiet_floor' in s:
             info=f"CPU minimum {s['quiet_floor']}% · {s['quiet_reason']}.\n{advice}"
+        if 'return_43' in s:
+            info+='\n'+('43 °C return active' if s['return_43'] else '43 °C return waiting for cool, steady rotation')
         if not info:
             if s['active']:
                 info=advice
@@ -878,7 +891,7 @@ class DragonBreath(Adw.Application, HistoryView, SessionSwitching, ProfileEditor
             elapsed=core.clock()-started
             slept=elapsed-(time.monotonic()-awake)
             if (elapsed<90 and slept<0.5 and reply=='read' and p is authorized and self.control
-                    and settings==(self.allow_stop,self.disable_turbo,self.events.rules)
+                    and settings==(self.allow_stop,self.disable_turbo,self.return_43,self.events.rules)
                     and target in self.tray_choices() and not s['active']):
                 if op=='check':
                     self.refresh()

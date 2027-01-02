@@ -18,6 +18,14 @@ STATE = Path('/var/lib/gl63-fans')
 ALLOW = {MODE, BOOST, *range(0x72, 0x79), *range(0x8a, 0x91)}
 
 
+# Dedicated, fixed-value operation. Never part of the generic curve allowlist.
+FIRST_MARGIN = 0x7a
+CPU_MARGINS = (10, 8, 8, 8, 8, 8)
+GPU_MARGINS = (10, 7, 7, 7, 7, 7)
+EARLY_MARGIN = 7
+MARGIN_KIND = 'quiet43-v1'
+
+
 def check_machine():
     for key, expected in [('product_name', 'GL63 8RC'), ('board_name', 'MS-16P6')]:
         check((Path('/sys/class/dmi/id')/key).read_text().strip() == expected,
@@ -39,6 +47,9 @@ class Hardware:
                            check=True, timeout=8, stdin=subprocess.DEVNULL)
         self.fd = os.open(DEVICE, os.O_RDONLY)
         self.marker = STATE/'restore.json'
+        check(not any((STATE/name).exists() for name in
+                      ('margin-probe-v1.json', 'cooling-trial-v1.json')),
+              'Unresolved standalone fan trial. Recover it with its original tool first.')
 
     def get_once(self, addr, n=1):
         data = os.pread(self.fd, n, addr)
@@ -68,13 +79,13 @@ class Hardware:
     def save(self, data):
         if data is None:
             self.marker.unlink(missing_ok=True)
-            return
-        temp = self.marker.with_suffix('.tmp')
-        with temp.open('w') as f:
-            json.dump(data, f)
-            f.flush()
-            os.fsync(f.fileno())
-        temp.replace(self.marker)
+        else:
+            temp = self.marker.with_suffix('.tmp')
+            with temp.open('w') as f:
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            temp.replace(self.marker)
         d = os.open(STATE, os.O_DIRECTORY)
         try:
             os.fsync(d)
@@ -83,6 +94,17 @@ class Hardware:
 
     def put(self, addr, value):
         check(addr in ALLOW, 'Address denied.')
+        self._write_byte(addr, value)
+
+    def put_margin(self, restoring):
+        record = self.saved()
+        check(type(restoring) is bool and record and record.get('kind') == MARGIN_KIND
+              and record.get('policy') == 'quiet', 'Missing Quiet return journal.')
+        old, new = (EARLY_MARGIN, CPU_MARGINS[0]) if restoring else (CPU_MARGINS[0], EARLY_MARGIN)
+        check(self.get(FIRST_MARGIN) == bytes([old]), 'CPU return margin changed before write.')
+        self._write_byte(FIRST_MARGIN, new)
+
+    def _write_byte(self, addr, value):
         # Temporarily open the kernel write gate for this single byte.
         # An existing read-only debugfs node requires root DAC override.
         self.verify_gate()
@@ -111,6 +133,23 @@ class Board:
         check(self.io.get(0xa0, 12) == FW, 'EC firmware must be 16P6EMS1.104.')
         check(tuple(self.io.get(0x6a, 6)) == CPU_T and tuple(self.io.get(0x82, 6)) == GPU_T,
               'Temperature thresholds differ from the GL63 profile.')
+
+    def verify_margins(self, early=False):
+        first = EARLY_MARGIN if early else CPU_MARGINS[0]
+        check(self.val(BOOST) == 6 and
+              tuple(self.io.get(FIRST_MARGIN, 6)) == (first, *CPU_MARGINS[1:]) and
+              tuple(self.io.get(0x92, 6)) == GPU_MARGINS,
+              'Unexpected flags or fan return margins. Check the controller.')
+
+    def change_margin(self, *, restoring):
+        self.verify()
+        self.verify_margins(early=restoring)
+        self.io.verify_gate()
+        check(self.val(MODE) in ((ADV, AUTO) if restoring else (ADV,)),
+              'Unexpected mode during Quiet return change.')
+        self.io.put_margin(restoring)
+        self.io.verify_gate()
+        self.verify_margins(early=not restoring)
 
     def tables(self):
         return tuple(self.io.get(0x72, 7)), tuple(self.io.get(0x8a, 7))

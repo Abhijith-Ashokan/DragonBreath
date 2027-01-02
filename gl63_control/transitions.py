@@ -32,6 +32,7 @@ class FanTransitions:
         # can leave either value at any modified step, including during restore.
         recovery.save_profile(self.io, self.turbo_boot, kind=self.active,
                               previous_cpu=old, cpu=target, gpu=GPU, policy=self.policy,
+                              early_return=self.early_active,
                               **({'preset': self.preset} if self.preset else {}))
         if self.policy == 'quiet-stop' and old[0] == 0:
             readings = self.quiet_readings(sample)
@@ -88,6 +89,30 @@ class FanTransitions:
             if old[0] == 0:
                 sample['quiet_start'] = ('trial' if self.active == 'test' else
                                     'hot' if sample['cpu'] > CPU_T[0] else 'early')
+
+    def try_early_return(self, sample, now):
+        # Warm starts keep normal cooling. Wait for verified low-speed operation.
+        if (not self.quiet.confirmed or self.effective != profiles.QUIET.pair
+                or sample['cpu'] > FAST_TEMP or sample['gpu'] >= 50):
+            return
+        self.board.verify_margins()
+        check(self.tables() == self.effective and self.val(MODE) == ADV,
+              'Quiet settings changed before the return adjustment.')
+        cpu, gpu = self.effective
+        recovery.save_profile(self.io, self.turbo_boot, kind=self.active, policy=self.policy,
+                              previous_cpu=cpu, cpu=cpu, gpu=gpu, early_return=True)
+        fresh = self.quiet_readings(sample)
+        check(not temperature_fault(fresh) and fresh['mode'] == ADV and not fresh['boost']
+              and 1400 <= fresh['cr'] <= 3200 and self.turbo.enabled() is False
+              and self.tables() == self.effective and 0 <= self.now()-now <= 3,
+              'Conditions changed before the Quiet return adjustment.')
+        if fresh['cpu'] > FAST_TEMP or fresh['gpu'] >= 50:
+            # No margin write. Relinquish the unused intent before waiting.
+            recovery.save_profile(self.io, self.turbo_boot, kind=self.active, policy=self.policy,
+                                  previous_cpu=cpu, cpu=cpu, gpu=gpu)
+            return
+        self.board.change_margin(restoring=False)
+        self.early_active = True
 
     def adjust_holds(self, sample, now):
         target = self.hold_policy.update(sample, now)

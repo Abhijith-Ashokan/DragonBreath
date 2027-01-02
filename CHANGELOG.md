@@ -1,5 +1,11 @@
 # DragonBreath release history
 
+## v0.6.4
+
+- Add an experimental 43 °C return option to continuous Quiet with Turbo Boost disabled. Other CPU stages and the GPU table retain their original values.
+- Wait for confirmed rotation and a cool reading. Retain ownership of the first CPU margin across changes to the Quiet minimum. Restore it explicitly and check the original configuration three times before releasing Turbo.
+- Label experimental runs in History. Keep the option off after relaunch and when fan stop is selected or the Turbo limit removed.
+
 ## v0.6.3
 
 - Keep tested custom curves available when the idle helper refuses a command, including a temperature rise during calibration checks or unavailable Turbo control before a retest.

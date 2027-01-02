@@ -12,13 +12,16 @@ class Dummy:
         self.record=None
         self.log=[]
         for a,b in [(0xa0,core.FW),(0x6a,core.CPU_T),(0x82,core.GPU_T),(0x72,core.CPU),
-                    (0x8a,core.GPU),(0xf4,[core.AUTO]),(0x98,[6]),(0x68,[41]),(0x80,[38])]:
+                    (0x8a,core.GPU),(0xf4,[core.AUTO]),(0x98,[6]),(0x68,[41]),(0x80,[38]),
+                    (0x7a,core.hardware.CPU_MARGINS),(0x92,core.hardware.GPU_MARGINS)]:
             self.mem[a:a+len(b)]=bytes(b)
     def get(self,a,n=1):
         return bytes(self.mem[a:a+n])
     def put(self,a,v):
         self.log.append((a,v))
         self.mem[a]=v
+    def put_margin(self,restoring):
+        self.put(0x7a,10 if restoring else 7)
     def verify_gate(self):
         pass
     def saved(self):

@@ -1,5 +1,7 @@
 """Recovery journal and rollback. Clear the record only after verification."""
-from .hardware import AUTO, ADV, BOOST, MODE
+import time
+
+from .hardware import AUTO, ADV, BOOST, MODE, EARLY_MARGIN, FIRST_MARGIN, MARGIN_KIND
 from .profiles import CAL_STEPS, CPU, GPU, FIXED_PRESETS, calibration_curve, check, curves, quiet_record
 
 
@@ -7,6 +9,10 @@ def save_profile(io, turbo_boot, **record):
     # Carry Turbo ownership through every replacement of the journal.
     if turbo_boot:
         record['restore_turbo_boot'] = turbo_boot
+    if record.pop('early_return', False):
+        # Older helpers must reject this record, never silently clear it.
+        record['operation'] = record['kind']
+        record['kind'] = MARGIN_KIND
     io.save(record)
 
 
@@ -32,6 +38,16 @@ def restore_turbo(turbo, data):
 def restore_settings(board, data, turbo, trials, *, interrupted):
     """The caller has already checked the write gate and loaded a record."""
     board.verify()
+    owned_margin = data['kind'] == MARGIN_KIND
+    if owned_margin:
+        required = {'kind', 'operation', 'policy', 'previous_cpu', 'cpu', 'gpu'}
+        check(required <= data.keys() <= required | {'restore_turbo_boot'}
+              and data['operation'] in ('test', 'apply') and data['policy'] == 'quiet'
+              and quiet_record(data['previous_cpu'])[0] and quiet_record(data['cpu'])[0]
+              and ('restore_turbo_boot' not in data or
+                   (type(data['restore_turbo_boot']) is str and data['restore_turbo_boot'])),
+              'Invalid Quiet return journal.')
+        data = dict(data, kind=data['operation'])
     if data['kind'] == 'boost':
         # Only clear the bit DragonBreath set. Preserve other controller flags.
         board.setbyte(BOOST, board.val(BOOST) & 127)
@@ -60,6 +76,20 @@ def restore_settings(board, data, turbo, trials, *, interrupted):
         else:
             intended = curves(data['cpu'], data['gpu'])
         check(board.val(MODE) in (AUTO, ADV), 'Unexpected fan mode. External changes detected.')
+        if owned_margin:
+            # Automatic alone can leave the modified margin in place.
+            try:
+                early = board.val(FIRST_MARGIN) == EARLY_MARGIN
+                board.verify_margins(early)
+                if early:
+                    board.change_margin(restoring=True)
+            except (ValueError, OSError):
+                # Fall back to Automatic when possible. Leave the journal
+                # intact and never declare the margin or Turbo restored.
+                board.io.verify_gate()
+                if board.val(MODE) == ADV:
+                    board.setbyte(MODE, AUTO)
+                raise
         board.setbyte(MODE, AUTO)
         check(board.val(MODE) == AUTO, 'Automatic mode not confirmed.')
         for row, a, b, c in zip(board.tables(), (CPU, GPU), intended, previous):
@@ -67,6 +97,14 @@ def restore_settings(board, data, turbo, trials, *, interrupted):
                   'Automatic selected. External curve change detected. Check settings.')
         board.program((CPU, GPU))
         check(board.tables() == (CPU, GPU) and board.val(MODE) == AUTO, 'Restore verification failed.')
+    if owned_margin:
+        for delay in (0, 0.3, 1):
+            if delay:
+                time.sleep(delay)
+            board.verify()
+            board.verify_margins()
+            check(board.val(MODE) == AUTO and board.tables() == (CPU, GPU),
+                  'Quiet return restoration could not be confirmed.')
     board.io.verify_gate()
     restore_turbo(turbo, data)
     if interrupted and data.get('preset'):

@@ -25,7 +25,7 @@ class ProfileEditor:
         if self.policy()=='quiet-stop':
             return 'Quiet · Fan stop'
         if self.policy()=='quiet':
-            return 'Quiet · Continuous'
+            return 'Quiet · Continuous · 43 °C' if self.return_43 else 'Quiet · Continuous'
         if self.policy()=='balanced':
             return 'Balanced'
         if (self.saved_profile and self.saved_profile[1]==self.values
@@ -257,15 +257,23 @@ class ProfileEditor:
             except (OSError,ValueError):
                 self.settings_ok=False
 
+    def return_changed(self,widget):
+        self.return_43=widget.get_active() and not self.allow_stop and self.disable_turbo
+        self.refresh()
+
     def stop_changed(self,widget):
         if self.editable():
             self.allow_stop=widget.get_active()
+            if self.return_43 and self.allow_stop:
+                self.return_toggle.set_active(False)
             self.remember_choice()
             self.refresh()
 
     def turbo_changed(self,widget):
         if self.editable():
             self.disable_turbo=widget.get_active()
+            if self.return_43 and not self.disable_turbo:
+                self.return_toggle.set_active(False)
             self.remember_choice()
             self.refresh()
 
@@ -279,7 +287,10 @@ class ProfileEditor:
         if self.demo:
             return '\n\nTurbo Boost is simulated.'
         if self.disable_turbo:
-            return ('\n\nQuiet disables Intel Turbo Boost for all apps during this run. '
+            margin=('\n\nExperimental 43 °C return changes the first CPU margin from 10 to 7 °C. '
+                    'Restore original before quitting or updating. This option resets on app exit.'
+                    if self.return_43 else '')
+            return (margin+'\n\nQuiet disables Intel Turbo Boost for all apps during this run. '
                     'CPU-intensive tasks may slow down. Ending Quiet restores the previous setting.')
         return '\n\nQuiet will leave Intel Turbo Boost unchanged.'
 

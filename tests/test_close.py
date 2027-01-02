@@ -146,6 +146,31 @@ class CloseTests(unittest.TestCase):
         self.assertTrue(a.closing)
         self.assertEqual(p.wait(2),0)
 
+    def test_optional_continuous_return(self):
+        import json
+        a = self.a
+        a.win = None
+        with patch.object(gui, 'Tray'):
+            a.do_activate()
+        self.assertFalse(a.return_43)
+        a.allow_stop = False
+        a.disable_turbo = True
+        a.preset('Quiet')
+        a.proc = MagicMock()
+        a.control = True
+        a.return_changed(MagicMock(get_active=lambda: True))
+        self.assertIn('43 °C', a.turbo_detail())
+        self.assertIn('43 °C', a.profile_name())
+        a.command('test')
+        request = json.loads(a.proc.stdin.write.call_args.args[0])
+        self.assertTrue(request['return_43'] and request['disable_turbo'])
+        self.assertEqual(request['policy'], 'quiet')
+        a.waiting = False
+        a.return_toggle = MagicMock()
+        a.return_toggle.set_active.side_effect = lambda v: a.return_changed(MagicMock(get_active=lambda: v))
+        a.turbo_changed(MagicMock(get_active=lambda: False))
+        self.assertFalse(a.return_43)
+
     def test_fan_stop_is_default_and_trial_is_optional(self):
         a=self.a
         a.win=None

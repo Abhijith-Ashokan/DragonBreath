@@ -2,7 +2,7 @@
 
 # DragonBreath
 
-**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.6.3 · GTK4 and Libadwaita
+**Linux fan monitoring and curve editing for the MSI GL63 8RC** · v0.6.4 · GTK4 and Libadwaita
 
 Watch the CPU and GPU fans independently, see when they stop, and test a profile at idle. The app opens disconnected. The demo uses simulated sensors and runs without administrator access.
 
@@ -10,6 +10,11 @@ Watch the CPU and GPU fans independently, see when they stop, and test a profile
 > **Experimental hardware control.** Live access targets the GL63 8RC, board **MS-16P6**, EC firmware **16P6EMS1.104**. Other MSI models can use different controller registers. Keep the hardware checks intact. Read the [trial and recovery guide](docs/guide.md) before enabling writes.
 
 [Install on Ubuntu](#install-on-ubuntu) · [Try the demo](#run-without-installing) · [Choose a profile](#choose-a-fan-profile) · [Recovery](#manual-control-and-recovery)
+
+## v0.6.4 experimental build
+
+Continuous Quiet has an optional [earlier return at 43 °C](docs/guide.md#earlier-return-at-43-c).
+It keeps the 31% idle request and the 50 °C rise. Select it in **Fan control** with fan stop off and Turbo Boost disabled. The option starts off each time the app opens. Restore before upgrading or downgrading. A standalone trial completed ten minutes on one GL63. The integrated path still needs attended hardware validation.
 
 ## v0.6.3
 
@@ -27,7 +32,7 @@ Application profiles now remember where to return if an app reopens while the la
 
 ## New in v0.6.0
 
-**Feature development is paused.** Quiet and Balanced keep the same curves, timing and Turbo defaults. All new control options start off.
+At this release, Quiet and Balanced keep the same curves, timing and Turbo defaults. All new control options start off.
 
 - **[Fan history](docs/guide.md#run-history)** compares both fans across runs. Check how long each stayed stopped, inspect RPM at the same controller percentage and find possible firmware ramps.
 - **[Calibration](docs/guide.md#gpu-fan-calibration)** records completed measurements for both fans. The experimental GPU test uses three factory speeds and requires confirmation.
@@ -159,7 +164,7 @@ sudo apt install git dpkg
 git clone https://github.com/Abhijith-Ashokan/DragonBreath.git
 cd DragonBreath
 ./build.sh
-sudo apt install ./gl63-fans_0.6.3_all.deb
+sudo apt install ./gl63-fans_0.6.4_all.deb
 dragonbreath --demo
 ```
 
