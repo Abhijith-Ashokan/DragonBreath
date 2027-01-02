@@ -240,3 +240,105 @@ unchanged below 47% and the CPU at 49–50 °C. For the 54% step, look for
 50–56 °C with the minimum below 54%. Use ordinary sessions and check
 individual events before adjusting any hypothesis. Repeatedly requesting
 31% cannot be assumed to select the idle step. Keep live limits unchanged.
+
+## Can Quiet release an active 40% step?
+
+**Decision: keep the current curve and temperature protections.** I found
+no verified command that moves this GL63 to the idle step while the EC is
+holding the 40% thermal step. A different minimum can change the visible
+output if the EC is already on the idle step. These two situations can
+look identical during startup.
+
+### What a minimum can change
+
+[Quiet](../gl63_control/profiles.py) overlays a minimum on each stock
+speed. The first three entries therefore have these values.
+
+| Minimum | Idle | First running step | Next step |
+| --- | ---: | ---: | ---: |
+| 0% | 0% | 40% | 47% |
+| 31% | 31% | 40% | 47% |
+| 40% | 40% | 40% | 47% |
+
+At 41–49 °C, the replay holds the current low thermal step. If the EC
+is on the 40% step, none of these minima changes its output. If the EC
+has cooled into idle while the minimum is 40%, lowering the minimum to
+31% can expose that idle step immediately. Lowering the second curve
+entry would change cooling throughout its range, including on the way up
+under load. DragonBreath's profile validation rejects it.
+
+[The helper](../gl63_control/transitions.py) skips unchanged curves and
+[checks the original breakpoints](../gl63_control/hardware.py). The
+active percentage is a reading. The reviewed interfaces above provide
+no verified step selector. Calibration varies the idle entry. Its success
+does not establish a reliable reset procedure. Do not infer that toggling
+modes, rewriting a table or changing a temperature breakpoint is safe.
+
+### Test the hidden-step hypothesis
+
+```sh
+python3 audit_fan_steps.py --events /path/to/DragonBreath-*.csv
+python3 -m unittest discover -s tests -p 'test_fan_step_audit.py'
+```
+
+The audit advances candidate thermal steps with the extended model's rise
+and example return thresholds, then applies the logged minimum. It uses
+no controller imports or hardware access. At a new segment it allows
+each stock level from idle through the visible output. Before reading
+the next output it records all possible predictions. After scoring, it
+retains only levels compatible with that observation. A mismatch, gap or
+unsupported source resets the candidates. This is a conditional one-step
+check. The internal step is unobserved, and one unique predicted percentage
+can still correspond to multiple internal steps.
+
+| Sessions | Unique matching outputs | Ambiguous matches | Misses | Original visible model misses |
+| --- | ---: | ---: | ---: | ---: |
+| Nine applied runs | 8,684 | 3 | 1 | 1 |
+| Two timed tests | 178 | 0 | 1 | 2 |
+
+Both misses occurred at startup. The three ambiguous matches are kept out
+of the unique count. Four nonadjacent pairs were excluded. These rows are
+correlated and the same data helped develop both hypotheses. The hidden
+model explains one extra event while admitting ambiguity elsewhere.
+
+In that timed test, the EC CPU sensor reported 40 °C twice with a 40%
+minimum. At the next sample the CPU read 46 °C and the minimum fell to
+31%. The following output was 31%. A hidden idle step can account for
+the observation without requiring a 46 °C release threshold.
+
+### Observed releases and practical implications
+
+Count a release when the logged minimum falls from 40% to 31% while
+the EC still reports 40%. Look for a CPU reading at or below 40 °C
+up to and including that row, since the most recent reading of 50 °C
+or above or the start of the continuous segment. Score the next output.
+
+| Recent cooling observed | Next output 31% | Next output 40% |
+| --- | ---: | ---: |
+| Yes | 8 | 0 |
+| No | 0 | 2 |
+
+Seven of the eight immediate drops already read 40 °C or less at release.
+Only one tests the proposed hidden state above 40 °C. Both non-drops
+were January Continuous runs at 41 °C. A new release above 40 °C after
+prior cooling would be especially informative.
+
+In the January captures, 40% output persisted for 1,739.262 seconds
+with a zero minimum and 546.498 seconds with a 31% minimum while the
+temperature stayed in 41–49 °C. Those intervals are measured between
+adjacent samples with the same lower minimum and 40% at both ends.
+They are lower bounds when recording ended during the hold.
+
+A low-impact next check is to leave Continuous Quiet applied during a
+natural idle interval, then resume the same light workload after a
+recorded dip to 40 °C or below. Check for a return to 31% and whether
+it lasts until the next 50 °C crossing. This avoids a new startup and
+keeps automatic cooling available. No dip means the test is inconclusive.
+A 31% output can take several seconds to produce a lower measured RPM.
+
+The existing Turbo limit was already active in all three January runs.
+Linux [intel_pstate documentation](https://docs.kernel.org/admin-guide/pm/intel_pstate.html)
+describes separate CPU performance limits, which can cost responsiveness.
+The captures do not show that further limiting performance will reach
+40 °C. No CPU performance changes, fan writes or profile changes are
+part of this audit.
