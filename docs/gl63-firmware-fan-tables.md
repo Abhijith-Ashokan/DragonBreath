@@ -57,7 +57,7 @@ DRAGONBREATH_TEST_ROM=/path/to/16P6EMS1.104.zip python3 -m unittest discover -s 
 The [verifier](../verify_fan_hysteresis.py) reads the exact pinned image
 as data and interprets a limited set of 8051 instructions with private
 Python memory. It rejects other images, unknown instructions and
-unexpected paths. Three tests require the external image and skip when
+unexpected paths. Eight tests require the external image and skip when
 the environment variable is absent.
 
 ## How the table was identified
@@ -227,3 +227,67 @@ before any change, verify the original bytes after restoration and
 handle process interruption or unexpected table changes without blindly
 overwriting a different profile. Automatic mode alone is an inadequate
 recovery check. No live experiment is included here.
+
+## Rehearsing an interruption
+
+The [process rehearsal](../rehearse_margin_recovery.py) runs without
+privileges on Linux. Its only mutable state is in a temporary directory.
+It uses the same pinned image and bounded trace as the margin verifier.
+
+```sh
+python3 rehearse_margin_recovery.py /path/to/16P6EMS1.104.zip
+DRAGONBREATH_TEST_ROM=/path/to/16P6EMS1.104.zip python3 -m unittest discover -s tests -p 'test_margin_interruptions.py'
+```
+
+A parent process supervises separate trial and recovery children. The
+trial saves an intent record before changing the simulated mode and
+first margin. The recovery child checks the record and both fan tables,
+restores the original margin before the mode if necessary, verifies
+both tables and the simulated gate, then clears the record. The normal
+case and eight trial and nine recovery SIGKILL checkpoints all returned
+to the original configuration. Recovery after a killed recovery child
+requires the surviving parent to start a replacement.
+
+The [fault tests](../tests/test_margin_interruptions.py) also cover
+an unexpected table, missing or malformed record, pending recovery,
+and a trial margin still present in Automatic. Unknown settings or
+records stop the model without guessing a repair. The model assumes
+exclusive ownership of a private gate. Real EC write support is shared.
+The rehearsal does not cover a dead supervisor, power loss, hung kernel
+I/O, concurrent access or an interrupted transaction inside the EC.
+
+The installed [restore routine](../gl63_control/recovery.py) checks the
+mode and speed tables. It neither owns nor restores margin bytes. The
+research code does not change it, its journal, or the write allowlist.
+
+## Read-only baseline before considering any physical experiment
+
+Quit DragonBreath including its tray process and close other EC tools.
+This optional check opens only existing files for reading. It takes the
+existing DragonBreath lock and refuses a pending recovery or enabled
+write support. A missing file stops the check. Do not enable writes or
+delete a recovery record to get past a failed check.
+
+```sh
+sudo bash -eu -c '
+d=/var/lib/gl63-fans
+exec 9<"$d/lock"
+flock -n 9 || { echo "DragonBreath busy"; exit 1; }
+test ! -e "$d/restore.json" || { echo "Recovery pending"; exit 1; }
+cat /sys/class/dmi/id/{product_name,board_name}
+ec=/sys/kernel/debug/ec/ec0/io
+for i in 1 2; do
+  grep -qx N /sys/module/ec_sys/parameters/write_support || { echo "Check write gate"; exit 1; }
+  od -An -tc -j160 -N12 "$ec"
+  for range in 244:1 152:1 106:6 114:7 122:6 130:6 138:7 146:6; do
+    od -An -tu1 -j"${range%:*}" -N"${range#*:}" "$ec"
+  done
+  sleep 1
+done'
+```
+
+Read the two groups as firmware, mode, boost flags, CPU rises, speeds
+and margins, then GPU rises, speeds and margins. Check that both groups
+are complete and match one another. The expected machine is GL63 8RC
+on MS-16P6 with 16P6EMS1.104, Automatic mode 12 and the high bit of
+the boost flags clear. A match establishes only the observed baseline.
